@@ -1,16 +1,18 @@
 import { useMemo, useState } from 'react';
 import {
   Clock,
+  Cloud,
   Download,
   Flame,
   History,
+  LogIn,
   MessageSquarePlus,
   Search,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import type { ConversationEntity } from '../types/cosmic.ts';
+import type { ConversationEntity, CosmicUserProfile } from '../types/cosmic.ts';
 import {
   conversationToSessionRecord,
   filterAndSearchConversations,
@@ -26,6 +28,8 @@ interface HistoryModalProps {
   open: boolean;
   conversations: ConversationEntity[];
   activeConversationId: string | null;
+  userProfile?: CosmicUserProfile | null;
+  onOpenAccount?: () => void;
   onClose: () => void;
   onSelectConversation: (conversationId: string) => void;
   onStartNewConversation: () => void;
@@ -45,6 +49,8 @@ export function HistoryModal({
   open,
   conversations,
   activeConversationId,
+  userProfile,
+  onOpenAccount,
   onClose,
   onSelectConversation,
   onStartNewConversation,
@@ -375,6 +381,61 @@ export function HistoryModal({
             </div>
           )}
         </div>
+
+        {/* Account & Cloud Sync Footer */}
+        {onOpenAccount && (
+          <div className="shrink-0 border-t border-white/10 bg-[#0b1120]/90 px-4 py-3">
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              data-testid="history-account-button"
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-left transition-colors hover:border-sky-400/50 hover:bg-white/[0.08]"
+            >
+              {userProfile ? (
+                <>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {userProfile.photoURL ? (
+                      <img
+                        src={userProfile.photoURL}
+                        alt={userProfile.displayName}
+                        referrerPolicy="no-referrer"
+                        className="h-8 w-8 shrink-0 rounded-full border border-sky-400/40 object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-sky-400/40 bg-sky-500/20 text-xs font-bold text-sky-200 uppercase">
+                        {userProfile.displayName.slice(0, 1)}
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-white">
+                        {userProfile.displayName}
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-emerald-300">
+                        Cloud Sync Active
+                      </div>
+                    </div>
+                  </div>
+                  <Cloud className="h-4 w-4 shrink-0 text-sky-400" />
+                </>
+              ) : (
+                <>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">
+                      Sign In to Sync Chats
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Save history with Google or Phone
+                    </div>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950">
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span>Sign In</span>
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

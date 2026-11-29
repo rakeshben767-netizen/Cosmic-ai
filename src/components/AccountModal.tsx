@@ -7,7 +7,6 @@ import {
   Loader2,
   LogOut,
   Phone,
-  ShieldCheck,
   Trash2,
   UserCheck,
   X,
@@ -54,11 +53,20 @@ export function AccountModal({
     if (code === 'auth/operation-not-allowed') {
       return 'Phone Sign-In needs to be enabled in Firebase Console -> Authentication -> Sign-in method.';
     }
+    if (code === 'auth/unauthorized-domain') {
+      return 'This domain is not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.';
+    }
     if (code === 'auth/popup-closed-by-user') {
       return 'Sign-in window was closed before finishing.';
     }
     if (code === 'auth/popup-blocked') {
-      return 'Sign-in popup was blocked by browser settings.';
+      return 'Sign-in popup was blocked by browser settings. Allow popups for this site and try again.';
+    }
+    if (code === 'auth/invalid-verification-code') {
+      return 'Invalid OTP code. Check the SMS code and try again.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many attempts right now. Please wait a moment before trying again.';
     }
     return err instanceof Error ? err.message : 'Authentication request failed.';
   };
@@ -144,7 +152,7 @@ export function AccountModal({
             <UserCheck className="h-5 w-5 text-sky-400" />
             <div>
               <h2 className="font-display text-sm font-bold text-white">
-                Account, Sync &amp; Privacy
+                {userProfile ? 'Account & Cloud Sync' : 'Sign In to COSMIC AI'}
               </h2>
               <p className="font-mono text-[10px] text-slate-400">
                 Google / Phone Login · Data Deletion
@@ -175,14 +183,28 @@ export function AccountModal({
 
           {userProfile ? (
             <div className="space-y-3 rounded-xl border border-sky-400/30 bg-[#0b1120] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="truncate font-semibold text-white">{userProfile.displayName}</div>
-                  <div className="truncate font-mono text-[11px] text-slate-400">
-                    {userProfile.email || userProfile.phoneNumber || userProfile.uid}
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {userProfile.photoURL ? (
+                    <img
+                      src={userProfile.photoURL}
+                      alt={userProfile.displayName}
+                      referrerPolicy="no-referrer"
+                      className="h-9 w-9 shrink-0 rounded-full border border-sky-400/40 object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-sky-400/40 bg-sky-500/20 text-xs font-bold text-sky-200 uppercase">
+                      {userProfile.displayName.slice(0, 1)}
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-white">{userProfile.displayName}</div>
+                    <div className="truncate font-mono text-[11px] text-slate-400">
+                      {userProfile.email || userProfile.phoneNumber || userProfile.uid}
+                    </div>
                   </div>
                 </div>
-                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2 py-1 text-[10px] font-semibold text-emerald-300">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2 py-1 text-[10px] font-semibold text-emerald-300">
                   <CheckCircle2 className="h-3 w-3" />
                   Synced
                 </span>
@@ -212,11 +234,26 @@ export function AccountModal({
               <button
                 type="button"
                 disabled={busyAction !== null}
-                onClick={() => void onSignOut()}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                  setBusyAction('signout');
+                  void onSignOut()
+                    .then(() => {
+                      setStatusMsg('Signed out cleanly. Local chats remain available.');
+                    })
+                    .catch((err) => {
+                      setErrorMsg(formatAuthError(err));
+                    })
+                    .finally(() => {
+                      setBusyAction(null);
+                    });
+                }}
+                data-testid="signout-button"
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span>Sign Out</span>
+                <span>{busyAction === 'signout' ? 'Signing Out...' : 'Sign Out'}</span>
               </button>
             </div>
           ) : (
@@ -224,7 +261,7 @@ export function AccountModal({
               <div className="rounded-xl border border-white/10 bg-[#0b1120] p-3.5">
                 <p className="mb-3 leading-relaxed text-slate-300">
                   Sign in with Google or your mobile number to back up chats across devices and keep
-                  your Cosmic AI account linked.
+                  your COSMIC AI profile synced.
                 </p>
 
                 <button
@@ -232,12 +269,29 @@ export function AccountModal({
                   disabled={authLoading || busyAction !== null}
                   onClick={() => void handleGoogleClick()}
                   data-testid="google-signin-button"
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-slate-900 shadow hover:bg-slate-100 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-slate-900 shadow hover:bg-slate-100 disabled:opacity-60"
                 >
                   {busyAction === 'google' ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <ShieldCheck className="h-4 w-4 text-sky-600" />
+                    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
                   )}
                   <span>Continue with Google</span>
                 </button>

@@ -4,6 +4,7 @@ import {
   Check,
   Flame,
   Loader2,
+  LogIn,
   MessageSquare,
   Mic,
   MicOff,
@@ -388,14 +389,14 @@ export default function App() {
           <header className="shrink-0 border-b border-white/8 bg-[#070b15]/75 px-3 py-2.5 backdrop-blur-md sm:px-5">
             <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
               {/* Top-Left: Chat History Drawer Trigger + Brand */}
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => setHistoryModalOpen(true)}
                   data-testid="history-button"
                   aria-label="Open Chat History"
                   title="Chat History"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-11 sm:w-11"
                 >
                   {/* Clean two-line futuristic drawer icon matching reference screenshot */}
                   <svg
@@ -414,7 +415,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleHiddenBrandTap}
-                  className="font-display cursor-pointer whitespace-nowrap text-left text-sm font-bold tracking-[0.12em] text-white uppercase sm:text-base"
+                  className="font-display cursor-pointer whitespace-nowrap text-left text-xs font-bold tracking-[0.08em] text-white uppercase sm:text-base sm:tracking-[0.12em]"
                 >
                   COSMIC AI
                 </button>
@@ -424,7 +425,7 @@ export default function App() {
               <div
                 role="group"
                 aria-label="Personality Mode"
-                className="flex items-center rounded-xl border border-white/10 bg-[#0c111f]/90 p-0.5"
+                className="flex shrink-0 items-center rounded-xl border border-white/10 bg-[#0c111f]/90 p-0.5"
               >
                 <button
                   type="button"
@@ -432,7 +433,7 @@ export default function App() {
                     if (isBadmash) toggleBadmashMode();
                   }}
                   data-testid={!isBadmash ? 'badmash-mode-toggle' : 'normal-mode-btn'}
-                  className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold whitespace-nowrap transition-all sm:px-3 sm:text-xs ${
+                  className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition-all sm:px-3 sm:text-xs ${
                     !isBadmash
                       ? 'bg-sky-500/25 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
                       : 'text-slate-400 hover:text-slate-200'
@@ -448,7 +449,7 @@ export default function App() {
                     if (!isBadmash) toggleBadmashMode();
                   }}
                   data-testid={isBadmash ? 'badmash-mode-toggle' : 'badmash-mode-btn'}
-                  className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold whitespace-nowrap transition-all sm:px-3 sm:text-xs ${
+                  className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition-all sm:px-3 sm:text-xs ${
                     isBadmash
                       ? 'bg-gradient-to-r from-rose-600/40 to-violet-600/40 text-rose-100 shadow-[0_0_14px_rgba(244,63,94,0.3)]'
                       : 'text-slate-400 hover:text-slate-200'
@@ -464,8 +465,8 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Top-Right: Ping Dot + New Chat + Options */}
-              <div className="relative flex items-center gap-1.5">
+              {/* Top-Right: Ping Dot + Sign In / Account + New Chat + Options */}
+              <div className="relative flex shrink-0 items-center gap-1 sm:gap-1.5">
                 <div
                   data-testid="latency-indicator"
                   aria-label={`Network Ping ${latencyStatus.label} (${latencyStatus.meaning})`}
@@ -479,13 +480,54 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    setAccountModalOpen(true);
+                    setMoreMenuOpen(false);
+                  }}
+                  data-testid="header-signin-button"
+                  aria-label={userProfile ? `Account ${userProfile.displayName}` : 'Sign In'}
+                  title={userProfile ? `${userProfile.displayName} (Synced)` : 'Sign In with Google or Phone'}
+                  className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 ${
+                    userProfile
+                      ? 'border-emerald-400/40 bg-emerald-500/12 px-2 text-emerald-100 hover:border-emerald-300/60'
+                      : 'border-sky-400/45 bg-sky-500/15 px-2.5 text-sky-100 hover:border-sky-300/70 hover:bg-sky-500/25'
+                  }`}
+                >
+                  {userProfile ? (
+                    <>
+                      {userProfile.photoURL ? (
+                        <img
+                          src={userProfile.photoURL}
+                          alt={userProfile.displayName}
+                          referrerPolicy="no-referrer"
+                          className="h-6 w-6 rounded-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/30 font-mono text-[11px] font-bold text-emerald-100 uppercase">
+                          {userProfile.displayName.slice(0, 1)}
+                        </span>
+                      )}
+                      <span className="hidden max-w-[80px] truncate md:inline">
+                        {userProfile.displayName}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn className="h-3.5 w-3.5 text-sky-300" />
+                      <span className="whitespace-nowrap">Sign In</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     startNewConversation();
                     setMoreMenuOpen(false);
                   }}
                   data-testid="new-chat-button"
                   aria-label="New Chat"
                   title="Start New Chat"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
                 >
                   <SquarePen className="h-4 w-4" />
                 </button>
@@ -496,7 +538,7 @@ export default function App() {
                   data-testid="chat-more-options-button"
                   aria-label="More options"
                   title="More Options"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-white/25 hover:text-white"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-white/25 hover:text-white sm:h-10 sm:w-10"
                 >
                   <MoreVertical className="h-4 w-4" />
                 </button>
@@ -783,6 +825,11 @@ export default function App() {
         open={historyModalOpen}
         conversations={unifiedConversations}
         activeConversationId={activeConversationId}
+        userProfile={userProfile}
+        onOpenAccount={() => {
+          setHistoryModalOpen(false);
+          setAccountModalOpen(true);
+        }}
         onClose={() => setHistoryModalOpen(false)}
         onSelectConversation={(convId) => {
           openHistoryConversation(convId);

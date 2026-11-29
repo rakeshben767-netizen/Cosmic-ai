@@ -223,6 +223,8 @@ export async function signInWithGoogleAccount(
   return { user: cred.user, profile };
 }
 
+let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
+
 export async function startPhoneOtpVerification(
   rawPhoneNumber: string,
   recaptchaContainerId: string,
@@ -231,14 +233,36 @@ export async function startPhoneOtpVerification(
   if (!/^\+[0-9]{8,15}$/.test(cleaned)) {
     throw new Error('Enter phone number with country code, e.g. +919876543210.');
   }
+  if (activeRecaptchaVerifier) {
+    try {
+      activeRecaptchaVerifier.clear();
+    } catch {
+      // ignore cleanup error
+    }
+    activeRecaptchaVerifier = null;
+  }
+  if (typeof document !== 'undefined') {
+    const container = document.getElementById(recaptchaContainerId);
+    if (container) {
+      container.innerHTML = '';
+    }
+  }
   const verifier = new RecaptchaVerifier(firebaseAuth, recaptchaContainerId, {
     size: 'invisible',
   });
+  activeRecaptchaVerifier = verifier;
   try {
     const confirmation = await signInWithPhoneNumber(firebaseAuth, cleaned, verifier);
     return { confirmation, verifier };
   } catch (err) {
-    verifier.clear();
+    try {
+      verifier.clear();
+    } catch {
+      // ignore
+    }
+    if (activeRecaptchaVerifier === verifier) {
+      activeRecaptchaVerifier = null;
+    }
     throw err;
   }
 }
