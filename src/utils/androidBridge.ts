@@ -28,6 +28,8 @@ export interface CosmicNativeBridge {
   getUnityAdsState?: () => Promise<UnityAdsSnapshot | null>;
   triggerRewardedAd?: (trigger: AdTriggerType) => Promise<NativeActionResponse>;
   reloadRewardedAd?: () => Promise<NativeActionResponse>;
+  launchSubscriptionPurchase?: (productId: string) => Promise<NativeActionResponse>;
+  queryActiveSubscriptions?: () => Promise<NativeActionResponse>;
 }
 
 interface RawAndroidWebViewBridge {
@@ -42,6 +44,8 @@ interface RawAndroidWebViewBridge {
   getUnityAdsState?: () => string;
   triggerRewardedAd?: (trigger: string) => string;
   reloadRewardedAd?: () => string;
+  launchSubscriptionPurchase?: (productId: string) => string;
+  queryActiveSubscriptions?: () => string;
 }
 
 interface RawCapacitorWindow {
@@ -159,6 +163,22 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
       reloadRewardedAd: webViewBridge.reloadRewardedAd
         ? async () => {
             return safeParseBridgeJson(webViewBridge.reloadRewardedAd!(), 'reloadRewardedAd');
+          }
+        : undefined,
+      launchSubscriptionPurchase: webViewBridge.launchSubscriptionPurchase
+        ? async (productId: string) => {
+            return safeParseBridgeJson(
+              webViewBridge.launchSubscriptionPurchase!(productId),
+              'launchSubscriptionPurchase',
+            );
+          }
+        : undefined,
+      queryActiveSubscriptions: webViewBridge.queryActiveSubscriptions
+        ? async () => {
+            return safeParseBridgeJson(
+              webViewBridge.queryActiveSubscriptions!(),
+              'queryActiveSubscriptions',
+            );
           }
         : undefined,
     };

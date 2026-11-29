@@ -47,6 +47,11 @@ import {
   sanitizeConversationMemoryPayload,
 } from './src/utils/conversationHistory.ts';
 import { SlidingWindowRateLimiter } from './src/utils/rateLimiter.ts';
+import {
+  verifyEntitlementToken,
+  verifyGooglePlaySubscriptionPurchase,
+} from './src/utils/playBillingVerifier.ts';
+import { createFreeEntitlementState } from './src/utils/subscriptionEntitlements.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -393,6 +398,14 @@ async function startServer() {
     return { uid: null, key: `ip:${ip}`, ip };
   };
 
+  const resolveVerifiedEntitlement = (req: express.Request, uid: string | null) => {
+    if (!uid) return null;
+    const rawHeader = req.headers['x-cosmic-entitlement'];
+    const token = typeof rawHeader === 'string' ? rawHeader.trim() : '';
+    if (!token) return null;
+    return verifyEntitlementToken(token, uid);
+  };
+
   app.get('/api/health', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
@@ -407,14 +420,111 @@ async function startServer() {
         sessionResumption: true,
         contextCompression: true,
         rateLimiting: true,
+        playBillingVerification: Boolean(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim()),
       },
+    });
+  });
+
+  app.options(['/api/billing/verify-play-purchase', '/api/billing/entitlement'], (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cosmic-Entitlement');
+    res.status(204).end();
+  });
+
+  app.get('/api/billing/entitlement', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    if (!identity.uid) {
+      res.status(401).json({
+        ok: false,
+        error: 'Authentication required to check subscription entitlement.',
+        entitlement: createFreeEntitlementState(),
+      });
+      return;
+    }
+
+    const verified = resolveVerifiedEntitlement(req, identity.uid);
+    if (!verified) {
+      res.json({
+        ok: true,
+        entitlement: createFreeEntitlementState(),
+      });
+      return;
+    }
+
+    const rawToken = String(req.headers['x-cosmic-entitlement'] || '').trim();
+    res.json({
+      ok: true,
+      entitlement: {
+        isPremium: true,
+        planId: verified.planId,
+        status: 'active',
+        expiresAt: verified.expiresAt,
+        source: 'server',
+        verifiedAt: verified.verifiedAt,
+        entitlementToken: rawToken,
+      },
+    });
+  });
+
+  app.post('/api/billing/verify-play-purchase', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    if (!identity.uid) {
+      res.status(401).json({
+        ok: false,
+        error: 'Please sign in with Google or Phone before verifying your Play Store subscription.',
+      });
+      return;
+    }
+
+    const billingLimit = apiRateLimiter.checkAndConsume(`billing:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: 15,
+    });
+    if (!billingLimit.allowed) {
+      res.setHeader('Retry-After', String(billingLimit.retryAfterSec));
+      res.status(429).json({
+        ok: false,
+        error: `Too many billing verification attempts. Try again in ${billingLimit.retryAfterSec}s.`,
+      });
+      return;
+    }
+
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+    const purchaseToken =
+      typeof req.body?.purchaseToken === 'string' ? req.body.purchaseToken.trim() : '';
+
+    const verification = await verifyGooglePlaySubscriptionPurchase({
+      uid: identity.uid,
+      productId,
+      purchaseToken,
+    });
+
+    if (!verification.ok) {
+      res.status(verification.statusCode || 400).json({
+        ok: false,
+        error: verification.error || 'Google Play purchase verification failed.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      entitlement: verification.entitlement ?? createFreeEntitlementState(),
+      ...(verification.error ? { notice: verification.error } : {}),
     });
   });
 
   app.options('/api/knowledge/search', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cosmic-Entitlement');
     res.status(204).end();
   });
 
@@ -426,8 +536,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
 
     const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
 
-    if (!checkKnowledgeRateLimit(identity.key)) {
+    if (!verifiedPro && !checkKnowledgeRateLimit(identity.key)) {
       res.status(429).json({
         ok: false,
         offline: false,
@@ -473,7 +584,7 @@ async function startServer() {
   app.options(['/api/chat', '/api/tts', '/api/safety/report'], (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cosmic-Entitlement');
     res.status(204).end();
   });
 
@@ -482,9 +593,10 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
 
     const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
     const chatLimit = apiRateLimiter.checkAndConsume(`chat:${identity.key}`, {
       windowMs: 60_000,
-      maxRequests: identity.uid ? 30 : 18,
+      maxRequests: verifiedPro ? 80 : identity.uid ? 30 : 18,
     });
     if (!chatLimit.allowed) {
       res.setHeader('Retry-After', String(chatLimit.retryAfterSec));

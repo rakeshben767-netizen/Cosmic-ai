@@ -1,4 +1,6 @@
 import type {
+  ConversationBucketKey,
+  ConversationChannel,
   ConversationEntity,
   ConversationMemoryItem,
   ConversationSessionRecord,
@@ -20,7 +22,51 @@ export const UNIFIED_HISTORY_STORE_NAME = 'conversations';
 export const UNIFIED_HISTORY_STORAGE_KEY = 'cosmic_unified_history_v1';
 export const VOICE_OUTPUT_PREF_STORAGE_KEY = 'cosmic_voice_output_enabled_v2';
 
-export type HistoryFilterOption = 'all' | 'text' | 'voice' | 'normal' | 'badmash';
+export type HistoryFilterOption =
+  | 'all'
+  | 'normal_text'
+  | 'normal_voice'
+  | 'badmash_text'
+  | 'badmash_voice'
+  | 'text'
+  | 'voice'
+  | 'normal'
+  | 'badmash';
+
+export function getConversationBucketKey(
+  mode: CosmicMode,
+  channel: ConversationChannel,
+): ConversationBucketKey {
+  if (mode === 'badmash') {
+    return channel === 'voice' ? 'badmash_voice' : 'badmash_text';
+  }
+  return channel === 'voice' ? 'normal_voice' : 'normal_text';
+}
+
+export function doesConversationMatchChannel(
+  conv: ConversationEntity,
+  channel: ConversationChannel,
+): boolean {
+  if (channel === 'voice') {
+    if (conv.conversationType === 'VOICE') return true;
+    return conv.messages.some((m) => m.sender === 'user' && m.messageType === 'VOICE');
+  }
+  if (conv.conversationType === 'TEXT') return true;
+  return conv.messages.some((m) => m.sender === 'user' && m.messageType === 'TEXT');
+}
+
+export function doesConversationMatchBucket(
+  conv: ConversationEntity,
+  mode: CosmicMode,
+  channel: ConversationChannel,
+): boolean {
+  return (
+    conv.activeMode === mode &&
+    (channel === 'voice'
+      ? conv.conversationType === 'VOICE'
+      : conv.conversationType === 'TEXT')
+  );
+}
 
 function resolveLocalStorage(explicit?: StorageLike | null): StorageLike | null {
   if (explicit) return explicit;
@@ -268,16 +314,26 @@ export function filterAndSearchConversations(
   const filter = options.filter || 'all';
 
   return sortConversationsNewestFirst(conversations).filter((conv) => {
-    if (filter === 'text') {
-      const hasText = conv.messages.some(
-        (m) => m.sender === 'user' && m.messageType === 'TEXT',
-      );
-      if (!hasText && conv.conversationType !== 'TEXT') return false;
+    if (filter === 'normal_text') {
+      if (conv.activeMode !== 'normal' || !doesConversationMatchChannel(conv, 'text')) {
+        return false;
+      }
+    } else if (filter === 'normal_voice') {
+      if (conv.activeMode !== 'normal' || !doesConversationMatchChannel(conv, 'voice')) {
+        return false;
+      }
+    } else if (filter === 'badmash_text') {
+      if (conv.activeMode !== 'badmash' || !doesConversationMatchChannel(conv, 'text')) {
+        return false;
+      }
+    } else if (filter === 'badmash_voice') {
+      if (conv.activeMode !== 'badmash' || !doesConversationMatchChannel(conv, 'voice')) {
+        return false;
+      }
+    } else if (filter === 'text') {
+      if (!doesConversationMatchChannel(conv, 'text')) return false;
     } else if (filter === 'voice') {
-      const hasVoice = conv.messages.some(
-        (m) => m.sender === 'user' && m.messageType === 'VOICE',
-      );
-      if (!hasVoice && conv.conversationType !== 'VOICE') return false;
+      if (!doesConversationMatchChannel(conv, 'voice')) return false;
     } else if (filter === 'normal') {
       const hasNormal =
         conv.activeMode === 'normal' || conv.messages.some((m) => m.activeMode === 'normal');

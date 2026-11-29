@@ -29,6 +29,8 @@ interface HistoryModalProps {
   conversations: ConversationEntity[];
   activeConversationId: string | null;
   userProfile?: CosmicUserProfile | null;
+  isPremium?: boolean;
+  onOpenSubscription?: () => void;
   onOpenAccount?: () => void;
   onClose: () => void;
   onSelectConversation: (conversationId: string) => void;
@@ -39,10 +41,10 @@ interface HistoryModalProps {
 
 const FILTER_OPTIONS: Array<{ value: HistoryFilterOption; label: string }> = [
   { value: 'all', label: 'All' },
-  { value: 'text', label: 'Text' },
-  { value: 'voice', label: 'Voice' },
-  { value: 'normal', label: 'Normal Mode' },
-  { value: 'badmash', label: 'Badmash Mode' },
+  { value: 'normal_text', label: 'Normal Text' },
+  { value: 'normal_voice', label: 'Normal Voice' },
+  { value: 'badmash_text', label: 'Badmash Text' },
+  { value: 'badmash_voice', label: 'Badmash Voice' },
 ];
 
 export function HistoryModal({
@@ -50,6 +52,8 @@ export function HistoryModal({
   conversations,
   activeConversationId,
   userProfile,
+  isPremium = false,
+  onOpenSubscription,
   onOpenAccount,
   onClose,
   onSelectConversation,
@@ -161,13 +165,15 @@ export function HistoryModal({
                     type="button"
                     onClick={() => setActiveFilter(opt.value)}
                     data-testid={`history-filter-${opt.value}`}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      selected
-                        ? opt.value === 'badmash'
-                          ? 'border-rose-400/60 bg-rose-500/20 text-rose-100'
-                          : 'border-sky-400/60 bg-sky-500/20 text-sky-100'
-                        : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25 hover:text-white'
-                    }`}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        selected
+                          ? opt.value === 'badmash' ||
+                            opt.value === 'badmash_text' ||
+                            opt.value === 'badmash_voice'
+                            ? 'border-rose-400/60 bg-rose-500/20 text-rose-100'
+                            : 'border-sky-400/60 bg-sky-500/20 text-sky-100'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25 hover:text-white'
+                      }`}
                   >
                     {opt.label}
                   </button>
@@ -323,12 +329,25 @@ export function HistoryModal({
                       <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
-                          onClick={() =>
-                            downloadSessionTranscriptTxt(conversationToSessionRecord(conv))
+                          onClick={() => {
+                            if (!isPremium) {
+                              onClose();
+                              onOpenSubscription?.();
+                              return;
+                            }
+                            downloadSessionTranscriptTxt(conversationToSessionRecord(conv));
+                          }}
+                          title={
+                            isPremium
+                              ? 'Export .txt transcript'
+                              : 'Export .txt transcript (Cosmic Pro feature)'
                           }
-                          title="Export .txt transcript"
                           aria-label="Export transcript"
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 transition-colors hover:border-sky-400/50 hover:text-white"
+                          className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors ${
+                            isPremium
+                              ? 'border-white/10 bg-white/5 text-slate-300 hover:border-sky-400/50 hover:text-white'
+                              : 'border-amber-400/30 bg-amber-500/10 text-amber-200 hover:border-amber-400/60'
+                          }`}
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>

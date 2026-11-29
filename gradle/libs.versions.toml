@@ -8,6 +8,7 @@ lifecycleRuntimeKtx = "2.8.7"
 coroutinesAndroid = "1.9.0"
 material = "1.12.0"
 unityAds = "4.22.0"
+playBillingKtx = "7.1.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -18,6 +19,7 @@ androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecyc
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutinesAndroid" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 unity-ads = { group = "com.unity3d.ads", name = "unity-ads", version.ref = "unityAds" }
+play-billing-ktx = { group = "com.android.billingclient", name = "billing-ktx", version.ref = "playBillingKtx" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

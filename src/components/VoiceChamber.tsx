@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import {
   ArrowLeft,
   Check,
+  Crown,
   ExternalLink,
   Flame,
   Globe,
@@ -50,6 +51,9 @@ interface VoiceChamberProps {
   micNotice: string | null;
   pendingWhatsAppDraft: PendingWhatsAppDraft | null;
   liveKnowledge: LiveKnowledgeSearchResult | null;
+  isPremium?: boolean;
+  voiceQuotaLabel?: string;
+  onOpenSubscription?: () => void;
   onBackToChat: () => void;
   onHiddenBrandTap: () => void;
   onOpenHistory: () => void;
@@ -88,6 +92,9 @@ export function VoiceChamber({
   micNotice,
   pendingWhatsAppDraft,
   liveKnowledge,
+  isPremium = false,
+  voiceQuotaLabel,
+  onOpenSubscription,
   onBackToChat,
   onHiddenBrandTap,
   onOpenHistory,
@@ -191,6 +198,22 @@ export function VoiceChamber({
                 {latencyStatus.label} · {latencyStatus.meaning}
               </span>
             </div>
+
+            {onOpenSubscription && (
+              <button
+                type="button"
+                onClick={onOpenSubscription}
+                data-testid="voice-pro-button"
+                className={`flex h-10 items-center gap-1.5 rounded-xl border px-2.5 font-mono text-[10px] font-semibold sm:text-xs ${
+                  isPremium
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                    : 'border-amber-400/35 bg-[#0d101b]/90 text-amber-100 hover:border-amber-300/60'
+                }`}
+              >
+                <Crown className="h-3.5 w-3.5 text-amber-300" />
+                <span>{isPremium ? 'PRO' : voiceQuotaLabel || 'Upgrade'}</span>
+              </button>
+            )}
 
             <button
               type="button"

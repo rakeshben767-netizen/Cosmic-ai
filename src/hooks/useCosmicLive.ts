@@ -7,6 +7,8 @@ import {
   type AdResolutionOutcome,
   type AdTriggerType,
   type AudioDiagnosticsSnapshot,
+  type ConversationBucketKey,
+  type ConversationChannel,
   type ConversationEntity,
   type ConversationSessionRecord,
   type CosmicFeaturesConfig,
@@ -21,10 +23,13 @@ import {
   type SafeActionName,
   type SafetyReportReason,
   type SafetyReportRecord,
+  type SubscriptionEntitlementState,
+  type SubscriptionPlanId,
   type ToolCallPayload,
   type ToolResponsePayload,
   type TranscriptEntry,
   type UnityAdsSnapshot,
+  type UsageQuotaSnapshot,
 } from '../types/cosmic.ts';
 import {
   advanceActiveTime,
@@ -41,6 +46,8 @@ import {
   conversationToSessionRecord,
   conversationToTranscripts,
   deleteUnifiedConversation,
+  doesConversationMatchBucket,
+  getConversationBucketKey,
   loadUnifiedConversations,
   loadUnifiedConversationsSync,
   loadVoiceOutputPreference,
@@ -49,6 +56,19 @@ import {
   saveVoiceOutputPreference,
   sortConversationsNewestFirst,
 } from '../utils/chatHistoryDb.ts';
+import {
+  addQuotaUsage,
+  canUseLiveKnowledge,
+  canUseTextMessage,
+  canUseVoiceSession,
+  createDefaultUsageQuota,
+  createFreeEntitlementState,
+  isEntitlementCurrentlyActive,
+  loadStoredEntitlement,
+  loadUserUsageQuota,
+  saveStoredEntitlement,
+  saveUserUsageQuota,
+} from '../utils/subscriptionEntitlements.ts';
 import {
   base64ToUint8,
   clampSpeechRate,
@@ -385,6 +405,18 @@ export function useCosmicLive() {
   const [userProfile, setUserProfile] = useState<CosmicUserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
+  const [activeChannel, setActiveChannelState] = useState<ConversationChannel>('text');
+  const [entitlement, setEntitlement] = useState<SubscriptionEntitlementState>(() =>
+    createFreeEntitlementState(),
+  );
+  const [usageQuota, setUsageQuota] = useState<UsageQuotaSnapshot>(() =>
+    createDefaultUsageQuota(),
+  );
+  const [subscriptionModalOpen, setSubscriptionModalOpen] = useState<boolean>(false);
+  const [upgradePromptReason, setUpgradePromptReason] = useState<string | null>(null);
+  const [billingBusy, setBillingBusy] = useState<boolean>(false);
+  const [billingStatusMessage, setBillingStatusMessage] = useState<string | null>(null);
+  const [billingErrorMessage, setBillingErrorMessage] = useState<string | null>(null);
   const [badmash15PlusAcknowledged, setBadmash15PlusAcknowledged] = useState<boolean>(() =>
     loadBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY),
   );
@@ -420,7 +452,10 @@ export function useCosmicLive() {
     backendLatencyMs: null,
   }));
 
+  const isPremium = isEntitlementCurrentlyActive(entitlement);
+
   const modeRef = useRef<CosmicMode>(mode);
+  const activeChannelRef = useRef<ConversationChannel>(activeChannel);
   const stateRef = useRef<CosmicState>(cosmicState);
   const isMicMutedRef = useRef<boolean>(isMicMuted);
   const voiceOutputEnabledRef = useRef<boolean>(voiceOutputEnabled);
@@ -430,6 +465,15 @@ export function useCosmicLive() {
   const backendUrlRef = useRef<string>(backendUrl);
   const transcriptsRef = useRef<TranscriptEntry[]>(transcripts);
   const unifiedConversationsRef = useRef<ConversationEntity[]>(unifiedConversations);
+  const bucketConvIdsRef = useRef<Record<ConversationBucketKey, string | null>>({
+    normal_text: null,
+    normal_voice: null,
+    badmash_text: null,
+    badmash_voice: null,
+  });
+  const entitlementRef = useRef<SubscriptionEntitlementState>(entitlement);
+  const isPremiumRef = useRef<boolean>(isPremium);
+  const usageQuotaRef = useRef<UsageQuotaSnapshot>(usageQuota);
   const sessionDurationStateRef = useRef<PersistedSessionDurationState>(sessionDurationState);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeSessionStartedAtRef = useRef<number>(Date.now());
@@ -543,8 +587,43 @@ export function useCosmicLive() {
   }, [sessionDurationState]);
 
   useEffect(() => {
+    entitlementRef.current = entitlement;
+    const active = isEntitlementCurrentlyActive(entitlement);
+    isPremiumRef.current = active;
+    if (active) {
+      setPendingPowerOnUnlock(false);
+      setPowerOnAdNotice(null);
+      setAdSnackbarMessage(null);
+      setAdElapsedActiveMs(0);
+    }
+  }, [entitlement]);
+
+  useEffect(() => {
+    usageQuotaRef.current = usageQuota;
+  }, [usageQuota]);
+
+  useEffect(() => {
     badmash15PlusAcknowledgedRef.current = badmash15PlusAcknowledged;
   }, [badmash15PlusAcknowledged]);
+
+  const recordQuotaDelta = useCallback(
+    (delta: {
+      normalTextDeltaMs?: number;
+      normalVoiceDeltaMs?: number;
+      badmashTextDelta?: number;
+      badmashVoiceDeltaMs?: number;
+      liveSearchDelta?: number;
+    }): UsageQuotaSnapshot => {
+      const next = addQuotaUsage(usageQuotaRef.current, delta, Date.now());
+      usageQuotaRef.current = next;
+      setUsageQuota(next);
+      if (userUidRef.current) {
+        saveUserUsageQuota(userUidRef.current, next);
+      }
+      return next;
+    },
+    [],
+  );
 
   // Hydrate full persistent unified conversation history from IndexedDB on mount
   useEffect(() => {
@@ -559,7 +638,7 @@ export function useCosmicLive() {
     };
   }, []);
 
-  // Subscribe to Firebase Authentication & sync cloud conversations/profile
+  // Subscribe to Firebase Authentication & sync cloud conversations, quota & Play Billing entitlements
   useEffect(() => {
     let cancelled = false;
     const unsubscribe = subscribeAuthState((user) => {
@@ -567,6 +646,13 @@ export function useCosmicLive() {
       if (!user) {
         userUidRef.current = null;
         setUserProfile(null);
+        const free = createFreeEntitlementState();
+        entitlementRef.current = free;
+        isPremiumRef.current = false;
+        setEntitlement(free);
+        const freshQuota = createDefaultUsageQuota();
+        usageQuotaRef.current = freshQuota;
+        setUsageQuota(freshQuota);
         setAuthLoading(false);
         setSyncingCloud(false);
         return;
@@ -575,6 +661,15 @@ export function useCosmicLive() {
       userUidRef.current = user.uid;
       setAuthLoading(false);
       setSyncingCloud(true);
+
+      const loadedQuota = loadUserUsageQuota(user.uid);
+      usageQuotaRef.current = loadedQuota;
+      setUsageQuota(loadedQuota);
+
+      const cachedEntitlement = loadStoredEntitlement(user.uid);
+      entitlementRef.current = cachedEntitlement;
+      isPremiumRef.current = isEntitlementCurrentlyActive(cachedEntitlement);
+      setEntitlement(cachedEntitlement);
 
       void (async () => {
         try {
@@ -585,6 +680,38 @@ export function useCosmicLive() {
             badmash15PlusAcknowledgedRef.current = true;
             setBadmash15PlusAcknowledged(true);
             saveBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY, true);
+          }
+
+          // Verify stored entitlement token with backend server
+          const idToken = await user.getIdToken();
+          const base = resolveHttpBaseUrl(backendUrlRef.current);
+          if (cachedEntitlement.entitlementToken) {
+            try {
+              const entRes = await fetch(`${base}/api/billing/entitlement`, {
+                method: 'GET',
+                headers: {
+                  Authorization: `Bearer ${idToken}`,
+                  'X-Cosmic-Entitlement': cachedEntitlement.entitlementToken,
+                },
+              });
+              const { parsed } = await safeParseJsonResponse<{
+                ok?: boolean;
+                entitlement?: SubscriptionEntitlementState;
+              }>(entRes, 'Entitlement Check');
+              if (!cancelled && parsed?.entitlement) {
+                entitlementRef.current = parsed.entitlement;
+                isPremiumRef.current = isEntitlementCurrentlyActive(parsed.entitlement);
+                setEntitlement(parsed.entitlement);
+                saveStoredEntitlement(user.uid, parsed.entitlement);
+              }
+            } catch {
+              // Keep cached signed token briefly if offline
+            }
+          }
+
+          const bridge = getCosmicNativeBridge();
+          if (bridge?.queryActiveSubscriptions) {
+            void bridge.queryActiveSubscriptions().catch(() => {});
           }
 
           const cloudConversations = await fetchConversationsFromCloud(user.uid);
@@ -686,6 +813,42 @@ export function useCosmicLive() {
     [],
   );
 
+  const syncViewForBucket = useCallback(
+    (targetMode: CosmicMode, targetChannel: ConversationChannel, explicitConvId?: string | null) => {
+      const bucket = getConversationBucketKey(targetMode, targetChannel);
+      const candidateId = explicitConvId ?? bucketConvIdsRef.current[bucket];
+      if (candidateId) {
+        const existing = unifiedConversationsRef.current.find(
+          (c) => c.conversationId === candidateId,
+        );
+        if (existing && doesConversationMatchBucket(existing, targetMode, targetChannel)) {
+          bucketConvIdsRef.current[bucket] = existing.conversationId;
+          activeSessionIdRef.current = existing.conversationId;
+          activeSessionStartedAtRef.current = existing.createdAt;
+          setActiveConversationId(existing.conversationId);
+          const restored = conversationToTranscripts(existing);
+          transcriptsRef.current = restored;
+          setTranscripts(restored);
+          return;
+        }
+        if (candidateId === bucketConvIdsRef.current[bucket] && !existing) {
+          // Newly allocated empty conversation for this bucket
+          activeSessionIdRef.current = candidateId;
+          setActiveConversationId(candidateId);
+          transcriptsRef.current = [];
+          setTranscripts([]);
+          return;
+        }
+      }
+
+      activeSessionIdRef.current = null;
+      setActiveConversationId(null);
+      transcriptsRef.current = [];
+      setTranscripts([]);
+    },
+    [],
+  );
+
   const appendTranscript = useCallback(
     (
       speaker: TranscriptEntry['speaker'],
@@ -695,31 +858,53 @@ export function useCosmicLive() {
       const cleaned = text.replace(/\r\n/g, '\n').trim();
       if (!cleaned) return;
       const now = Date.now();
-      if (!activeSessionIdRef.current) {
-        const freshId = `conv_${now}_${Math.random().toString(36).slice(2, 7)}`;
-        activeSessionIdRef.current = freshId;
-        activeSessionStartedAtRef.current = now;
-        setActiveConversationId(freshId);
-      }
-      const conversationId = activeSessionIdRef.current;
+      const targetMode = modeRef.current;
       const messageType: MessageType =
         messageTypeOverride ?? (speaker === 'cosmic' ? 'AI_RESPONSE' : 'VOICE');
+      const targetChannel: ConversationChannel =
+        messageType === 'TEXT'
+          ? 'text'
+          : messageType === 'VOICE'
+            ? 'voice'
+            : activeChannelRef.current;
+      const targetBucket = getConversationBucketKey(targetMode, targetChannel);
+
+      let conversationId = bucketConvIdsRef.current[targetBucket];
+      if (conversationId) {
+        const existing = unifiedConversationsRef.current.find(
+          (c) => c.conversationId === conversationId,
+        );
+        if (existing && !doesConversationMatchBucket(existing, targetMode, targetChannel)) {
+          conversationId = null;
+        }
+      }
+      if (!conversationId) {
+        conversationId = `conv_${now}_${Math.random().toString(36).slice(2, 7)}`;
+        bucketConvIdsRef.current[targetBucket] = conversationId;
+        activeSessionStartedAtRef.current = now;
+      }
+
+      activeSessionIdRef.current = conversationId;
+      setActiveConversationId(conversationId);
 
       const result = appendUnifiedMessage(unifiedConversationsRef.current, {
         conversationId,
         sender: speaker,
         messageText: cleaned,
         messageType,
-        activeMode: modeRef.current,
+        activeMode: targetMode,
         timestamp: now,
       });
 
       unifiedConversationsRef.current = result.conversations;
       setUnifiedConversations(result.conversations);
 
-      const nextTranscripts = conversationToTranscripts(result.updatedConversation);
-      transcriptsRef.current = nextTranscripts;
-      setTranscripts(nextTranscripts);
+      // Update visible transcript only if user is currently viewing this exact bucket
+      if (modeRef.current === targetMode && activeChannelRef.current === targetChannel) {
+        const nextTranscripts = conversationToTranscripts(result.updatedConversation);
+        transcriptsRef.current = nextTranscripts;
+        setTranscripts(nextTranscripts);
+      }
 
       void persistUnifiedConversation(result.updatedConversation, result.conversations);
       if (userUidRef.current) {
@@ -736,6 +921,12 @@ export function useCosmicLive() {
     void clearAllUnifiedConversations();
     unifiedConversationsRef.current = [];
     setUnifiedConversations([]);
+    bucketConvIdsRef.current = {
+      normal_text: null,
+      normal_voice: null,
+      badmash_text: null,
+      badmash_voice: null,
+    };
     activeSessionIdRef.current = null;
     setActiveConversationId(null);
     transcriptsRef.current = [];
@@ -756,6 +947,11 @@ export function useCosmicLive() {
       );
       unifiedConversationsRef.current = next;
       setUnifiedConversations(next);
+      (Object.keys(bucketConvIdsRef.current) as ConversationBucketKey[]).forEach((bucketKey) => {
+        if (bucketConvIdsRef.current[bucketKey] === conversationId) {
+          bucketConvIdsRef.current[bucketKey] = null;
+        }
+      });
       if (activeSessionIdRef.current === conversationId) {
         activeSessionIdRef.current = null;
         setActiveConversationId(null);
@@ -776,6 +972,8 @@ export function useCosmicLive() {
   const startNewConversation = useCallback(() => {
     const now = Date.now();
     const freshId = `conv_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    const bucket = getConversationBucketKey(modeRef.current, activeChannelRef.current);
+    bucketConvIdsRef.current[bucket] = freshId;
     activeSessionIdRef.current = freshId;
     activeSessionStartedAtRef.current = now;
     setActiveConversationId(freshId);
@@ -783,7 +981,7 @@ export function useCosmicLive() {
     setTranscripts([]);
     setLiveKnowledge(null);
     setErrorMessage(null);
-    addLog('info', 'gemini', 'Started a fresh Cosmic conversation.');
+    addLog('info', 'gemini', `Started a fresh Cosmic ${bucket.replace('_', ' ')} conversation.`);
   }, [addLog]);
 
   const clearReconnectTimers = useCallback(() => {
@@ -1850,19 +2048,51 @@ export function useCosmicLive() {
 
   const connect = useCallback(async () => {
     if (stateRef.current === 'CONNECTING') return;
-    clearReconnectTimers();
-    if (!activeSessionIdRef.current) {
+
+    const voiceCheck = canUseVoiceSession(
+      usageQuotaRef.current,
+      modeRef.current,
+      isPremiumRef.current,
+    );
+    if (!voiceCheck.allowed) {
+      const reason = voiceCheck.reason || 'Free voice limit reached today. Upgrade to Cosmic Pro.';
+      setUpgradePromptReason(reason);
+      setSubscriptionModalOpen(true);
+      setErrorMessage(reason);
+      return;
+    }
+
+    // Strict mutual exclusion: cancel text speech output before starting Live Voice
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+
+    activeChannelRef.current = 'voice';
+    setActiveChannelState('voice');
+
+    const voiceBucket = getConversationBucketKey(modeRef.current, 'voice');
+    const currentBucketId = bucketConvIdsRef.current[voiceBucket];
+    if (currentBucketId) {
+      syncViewForBucket(modeRef.current, 'voice', currentBucketId);
+    } else {
       const now = Date.now();
       const freshId = `conv_${now}_${Math.random().toString(36).slice(2, 7)}`;
+      bucketConvIdsRef.current[voiceBucket] = freshId;
       activeSessionIdRef.current = freshId;
       activeSessionStartedAtRef.current = now;
       setActiveConversationId(freshId);
       setTranscripts([]);
       transcriptsRef.current = [];
     }
+
+    clearReconnectTimers();
     userWantsLiveRef.current = true;
     await executeConnectAttempt(false);
-  }, [clearReconnectTimers, executeConnectAttempt]);
+  }, [clearReconnectTimers, executeConnectAttempt, syncViewForBucket]);
 
   const retryMicrophone = useCallback(async () => {
     try {
@@ -1987,26 +2217,42 @@ export function useCosmicLive() {
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      setErrorMessage(null);
-      setLiveKnowledge(null);
 
-      // 1. Add typed message immediately into unified active conversation (TEXT)
-      appendTranscript('user', trimmed, 'TEXT');
-
-      // 2. Route via Live WebSocket if an active voice session is connected & ready
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && isSessionReadyRef.current) {
-        if (liveVoiceOutputEnabledRef.current) {
-          await ensureAudioContext();
-        }
-        clearAudioQueue('user-text-interrupt');
-        setIsChatResponding(true);
-        ws.send(JSON.stringify({ type: 'text', text: trimmed }));
+      const textCheck = canUseTextMessage(
+        usageQuotaRef.current,
+        modeRef.current,
+        isPremiumRef.current,
+      );
+      if (!textCheck.allowed) {
+        const reason =
+          textCheck.reason || 'Free daily text limit reached. Upgrade to Cosmic Pro to continue.';
+        setUpgradePromptReason(reason);
+        setSubscriptionModalOpen(true);
+        setErrorMessage(reason);
         return;
       }
 
-      // 3. Otherwise execute via server-side Gemini Text Chat endpoint (/api/chat)
+      // Enforce Text vs Voice mutual exclusion: voice session cannot stay active while texting
+      if (wsRef.current || stateRef.current !== 'IDLE') {
+        disconnect();
+      }
+      if (activeChannelRef.current !== 'text') {
+        activeChannelRef.current = 'text';
+        setActiveChannelState('text');
+        syncViewForBucket(modeRef.current, 'text');
+      }
+
+      setErrorMessage(null);
+      setLiveKnowledge(null);
+
+      // Add typed message immediately into active mode's TEXT bucket
+      appendTranscript('user', trimmed, 'TEXT');
+
       const activeModeAtSend = modeRef.current;
+      if (activeModeAtSend === 'badmash' && !isPremiumRef.current) {
+        recordQuotaDelta({ badmashTextDelta: 1 });
+      }
+
       setIsChatResponding(true);
       const base = resolveHttpBaseUrl(backendUrlRef.current);
       const recentCosmicOpeners = transcriptsRef.current
@@ -2046,6 +2292,9 @@ export function useCosmicLive() {
         const idToken = await getCurrentUserIdToken();
         const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
         if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+        if (entitlementRef.current.entitlementToken) {
+          reqHeaders['X-Cosmic-Entitlement'] = entitlementRef.current.entitlementToken;
+        }
 
         const candidateBases =
           base && !isPackagedApkOrigin() ? [base, ''] : [base, base];
@@ -2126,7 +2375,14 @@ export function useCosmicLive() {
         setIsChatResponding(false);
       }
     },
-    [addLog, appendTranscript, clearAudioQueue, ensureAudioContext, speakTextReplyViaTts],
+    [
+      addLog,
+      appendTranscript,
+      disconnect,
+      recordQuotaDelta,
+      speakTextReplyViaTts,
+      syncViewForBucket,
+    ],
   );
 
   const toggleVoiceOutput = useCallback(() => {
@@ -2178,8 +2434,10 @@ export function useCosmicLive() {
   const setModeDirect = useCallback(
     (next: CosmicMode) => {
       if (modeRef.current === next) return;
+      modeRef.current = next;
       setMode(next);
       resumeHandleRef.current = null;
+      syncViewForBucket(next, activeChannelRef.current);
       addLog(
         'info',
         'gemini',
@@ -2188,6 +2446,11 @@ export function useCosmicLive() {
           : 'NORMAL MODE ON -> Switching Cosmic Ball to Blue + Voice (Zephyr).',
       );
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        const targetBucketId =
+          bucketConvIdsRef.current[getConversationBucketKey(next, 'voice')];
+        const voiceConv = targetBucketId
+          ? unifiedConversationsRef.current.find((c) => c.conversationId === targetBucketId)
+          : null;
         clearAudioQueue('mode-switch');
         wsRef.current.send(
           JSON.stringify({
@@ -2196,22 +2459,57 @@ export function useCosmicLive() {
             features: featuresRef.current,
             conversationMemory: buildUnifiedMemoryContextEntries(
               unifiedConversationsRef.current,
-              activeSessionIdRef.current,
-              transcriptsRef.current,
+              targetBucketId ?? null,
+              voiceConv ? conversationToTranscripts(voiceConv) : [],
             ),
           }),
         );
       }
     },
-    [addLog, clearAudioQueue],
+    [addLog, clearAudioQueue, syncViewForBucket],
+  );
+
+  const setActiveChannel = useCallback(
+    (nextChannel: ConversationChannel) => {
+      if (activeChannelRef.current === nextChannel) return;
+      activeChannelRef.current = nextChannel;
+      setActiveChannelState(nextChannel);
+      if (nextChannel === 'text') {
+        if (wsRef.current || stateRef.current !== 'IDLE') {
+          disconnect();
+        }
+      } else {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // ignore
+          }
+        }
+        clearAudioQueue('switch-to-voice-channel');
+      }
+      syncViewForBucket(modeRef.current, nextChannel);
+    },
+    [clearAudioQueue, disconnect, syncViewForBucket],
   );
 
   const openHistoryConversation = useCallback(
-    (conversationId: string) => {
+    (conversationId: string): { channel: ConversationChannel; mode: CosmicMode } | null => {
       const target = unifiedConversationsRef.current.find(
         (c) => c.conversationId === conversationId,
       );
-      if (!target) return;
+      if (!target) return null;
+      const targetChannel: ConversationChannel =
+        target.conversationType === 'VOICE' ? 'voice' : 'text';
+      const bucket = getConversationBucketKey(target.activeMode, targetChannel);
+      bucketConvIdsRef.current[bucket] = target.conversationId;
+      activeChannelRef.current = targetChannel;
+      setActiveChannelState(targetChannel);
+      if (targetChannel === 'text' && (wsRef.current || stateRef.current !== 'IDLE')) {
+        disconnect();
+      }
+      modeRef.current = target.activeMode;
+      setMode(target.activeMode);
       activeSessionIdRef.current = target.conversationId;
       activeSessionStartedAtRef.current = target.createdAt;
       setActiveConversationId(target.conversationId);
@@ -2220,12 +2518,14 @@ export function useCosmicLive() {
       setTranscripts(restored);
       setLiveKnowledge(null);
       setErrorMessage(null);
-      if (target.activeMode !== modeRef.current) {
-        setModeDirect(target.activeMode);
-      }
-      addLog('info', 'gemini', `Opened saved conversation "${target.title}" (${restored.length} messages).`);
+      addLog(
+        'info',
+        'gemini',
+        `Opened saved conversation "${target.title}" (${restored.length} messages).`,
+      );
+      return { channel: targetChannel, mode: target.activeMode };
     },
-    [addLog, setModeDirect],
+    [addLog, disconnect],
   );
 
   const handleAdResolution = useCallback(
@@ -2240,6 +2540,7 @@ export function useCosmicLive() {
         trigger,
         outcome,
         hasNativeBridge,
+        modeRef.current,
       );
       adTriggerStateRef.current = nextState;
       setPendingPowerOnUnlock(false);
@@ -2262,6 +2563,12 @@ export function useCosmicLive() {
 
   const dispatchRewardedAdTrigger = useCallback(
     (trigger: AdTriggerType) => {
+      if (isPremiumRef.current) {
+        if (trigger === 'power_on') {
+          void connect();
+        }
+        return;
+      }
       const bridge = getCosmicNativeBridge();
       if (bridge?.triggerRewardedAd) {
         if (adWatchdogTimerRef.current !== null) {
@@ -2280,19 +2587,42 @@ export function useCosmicLive() {
         handleAdResolution(trigger, 'fallback_no_fill_or_error');
       }
     },
-    [handleAdResolution],
+    [connect, handleAdResolution],
   );
 
   const requestPowerOnWithAd = useCallback(() => {
     if (stateRef.current === 'CONNECTING') return;
-    const evaluation = evaluatePowerOnRequest(adTriggerStateRef.current);
+
+    const voiceCheck = canUseVoiceSession(
+      usageQuotaRef.current,
+      modeRef.current,
+      isPremiumRef.current,
+    );
+    if (!voiceCheck.allowed) {
+      const reason = voiceCheck.reason || 'Free voice limit reached today. Upgrade to Cosmic Pro.';
+      setUpgradePromptReason(reason);
+      setSubscriptionModalOpen(true);
+      setErrorMessage(reason);
+      return;
+    }
+
+    const evaluation = evaluatePowerOnRequest(
+      adTriggerStateRef.current,
+      isPremiumRef.current,
+    );
     adTriggerStateRef.current = evaluation.state;
+    if (evaluation.action === 'grant_instant_power_on') {
+      setPendingPowerOnUnlock(false);
+      setPowerOnAdNotice(null);
+      void connect();
+      return;
+    }
     if (evaluation.action === 'trigger_rewarded_ad' && evaluation.trigger) {
       setPendingPowerOnUnlock(true);
       setPowerOnAdNotice(null);
       dispatchRewardedAdTrigger(evaluation.trigger);
     }
-  }, [dispatchRewardedAdTrigger]);
+  }, [connect, dispatchRewardedAdTrigger]);
 
   const requestPermissionWithDisclosure = useCallback(
     (kind: PermissionDisclosureKind, onProceed: () => void) => {
@@ -2518,11 +2848,38 @@ export function useCosmicLive() {
 
   const runLiveKnowledgeSearch = useCallback(
     async (query: string, category = 'general'): Promise<LiveKnowledgeSearchResult> => {
+      const liveCheck = canUseLiveKnowledge(usageQuotaRef.current, isPremiumRef.current);
+      if (!liveCheck.allowed) {
+        const reason =
+          liveCheck.reason ||
+          'Daily free Live Data limit reached (5/day). Upgrade to Cosmic Pro for unlimited searches.';
+        setUpgradePromptReason(reason);
+        setSubscriptionModalOpen(true);
+        return {
+          ok: false,
+          query,
+          category,
+          fetchedAt: new Date().toISOString(),
+          offline: false,
+          summary: reason,
+          items: [],
+          sources: [],
+          error: reason,
+        };
+      }
+
+      if (!isPremiumRef.current) {
+        recordQuotaDelta({ liveSearchDelta: 1 });
+      }
+
       const base = resolveHttpBaseUrl(backendUrlRef.current);
       try {
         const idToken = await getCurrentUserIdToken();
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        if (entitlementRef.current.entitlementToken) {
+          headers['X-Cosmic-Entitlement'] = entitlementRef.current.entitlementToken;
+        }
         const res = await fetch(`${base}/api/knowledge/search`, {
           method: 'POST',
           headers,
@@ -2559,7 +2916,7 @@ export function useCosmicLive() {
         return offlineResult;
       }
     },
-    [addLog],
+    [addLog, recordQuotaDelta],
   );
 
   const testSpeaker = useCallback(async () => {
@@ -2816,7 +3173,158 @@ export function useCosmicLive() {
     setAdminToken(null);
   }, []);
 
-  // Subscribe to native Unity Ads StateFlow/SharedFlow updates & evaluate Rewarded-only ad rules
+  const verifyPlayPurchaseWithServer = useCallback(
+    async (productId: string, purchaseToken: string) => {
+      const base = resolveHttpBaseUrl(backendUrlRef.current);
+      setBillingBusy(true);
+      setBillingErrorMessage(null);
+      try {
+        const idToken = await getCurrentUserIdToken();
+        if (!idToken) {
+          throw new Error('Please sign in first to link your Google Play subscription.');
+        }
+        const res = await fetch(`${base}/api/billing/verify-play-purchase`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ productId, purchaseToken }),
+        });
+        const { parsed, errorMessage: parseErr } = await safeParseJsonResponse<{
+          ok?: boolean;
+          entitlement?: SubscriptionEntitlementState;
+          notice?: string;
+          error?: string;
+        }>(res, 'Play Billing Verification');
+
+        if (!res.ok || !parsed?.ok || !parsed.entitlement?.isPremium) {
+          throw new Error(
+            parsed?.error || parseErr || 'Unable to verify Google Play purchase.',
+          );
+        }
+
+        entitlementRef.current = parsed.entitlement;
+        isPremiumRef.current = isEntitlementCurrentlyActive(parsed.entitlement);
+        setEntitlement(parsed.entitlement);
+        if (userUidRef.current) {
+          saveStoredEntitlement(userUidRef.current, parsed.entitlement);
+        }
+        setUpgradePromptReason(null);
+        setBillingStatusMessage(
+          parsed.notice || 'Cosmic Pro activated! Ads removed and unlimited access unlocked.',
+        );
+        trackCosmicEvent('cosmic_pro_activated', { productId });
+      } catch (err) {
+        setBillingErrorMessage(
+          err instanceof Error ? err.message : 'Google Play verification failed.',
+        );
+      } finally {
+        setBillingBusy(false);
+      }
+    },
+    [],
+  );
+
+  // Listen for native Google Play Billing events from PlayBillingManager.kt
+  useEffect(() => {
+    const win = window as unknown as {
+      __onCosmicPlayBillingEvent?: (event: {
+        type?: string;
+        productId?: string;
+        purchaseToken?: string;
+        message?: string;
+        purchases?: Array<{ productId?: string; purchaseToken?: string }>;
+      }) => void;
+    };
+
+    win.__onCosmicPlayBillingEvent = (ev) => {
+      if (ev.type === 'purchase_success' && ev.productId && ev.purchaseToken) {
+        void verifyPlayPurchaseWithServer(ev.productId, ev.purchaseToken);
+        return;
+      }
+      if (ev.type === 'active_purchases' && Array.isArray(ev.purchases)) {
+        const firstActive = ev.purchases.find((p) => p.productId && p.purchaseToken);
+        if (firstActive?.productId && firstActive.purchaseToken && !isPremiumRef.current) {
+          void verifyPlayPurchaseWithServer(firstActive.productId, firstActive.purchaseToken);
+        } else if (ev.purchases.length === 0) {
+          setBillingBusy(false);
+        }
+        return;
+      }
+      setBillingBusy(false);
+      if (ev.type === 'purchase_cancelled') {
+        setBillingStatusMessage(ev.message || 'Purchase cancelled.');
+      } else if (ev.type === 'purchase_pending') {
+        setBillingStatusMessage(
+          ev.message || 'Payment pending in Google Play. Pro unlocks automatically once cleared.',
+        );
+      } else if (ev.type === 'purchase_error') {
+        setBillingErrorMessage(ev.message || 'Google Play Billing failed.');
+      }
+    };
+
+    return () => {
+      delete win.__onCosmicPlayBillingEvent;
+    };
+  }, [verifyPlayPurchaseWithServer]);
+
+  const purchaseSubscriptionPlan = useCallback(async (planId: SubscriptionPlanId) => {
+    setBillingErrorMessage(null);
+    setBillingStatusMessage(null);
+    const bridge = getCosmicNativeBridge();
+    if (!bridge?.launchSubscriptionPurchase) {
+      setBillingErrorMessage(
+        'Google Play Billing opens inside the COSMIC AI Android app installed from Google Play. Direct browser checkout is disabled for Play Store policy compliance.',
+      );
+      return;
+    }
+    setBillingBusy(true);
+    try {
+      const res = await bridge.launchSubscriptionPurchase(planId);
+      if (!res.ok) {
+        setBillingBusy(false);
+        setBillingErrorMessage(res.message || 'Could not start Google Play checkout.');
+      } else {
+        setBillingStatusMessage(res.message);
+      }
+    } catch (err) {
+      setBillingBusy(false);
+      setBillingErrorMessage(
+        err instanceof Error ? err.message : 'Unable to launch Google Play Billing.',
+      );
+    }
+  }, []);
+
+  const restorePlayPurchases = useCallback(async () => {
+    setBillingErrorMessage(null);
+    setBillingStatusMessage(null);
+    const bridge = getCosmicNativeBridge();
+    if (!bridge?.queryActiveSubscriptions) {
+      setBillingErrorMessage(
+        'Restore Purchases is available in the COSMIC AI Android Play Store app.',
+      );
+      return;
+    }
+    setBillingBusy(true);
+    try {
+      const res = await bridge.queryActiveSubscriptions();
+      if (!res.ok) {
+        setBillingBusy(false);
+        setBillingErrorMessage(res.message);
+      } else {
+        setBillingStatusMessage(res.message);
+        window.setTimeout(() => setBillingBusy(false), 3500);
+      }
+    } catch (err) {
+      setBillingBusy(false);
+      setBillingErrorMessage(
+        err instanceof Error ? err.message : 'Failed checking Google Play subscriptions.',
+      );
+    }
+  }, []);
+
+  // Subscribe to native Unity Ads updates & run aggressive 4m (Normal) / 3m (Badmash) loop for Free users
   useEffect(() => {
     const win = window as unknown as {
       __onCosmicUnityAdsState?: (snapshot: UnityAdsSnapshot) => void;
@@ -2834,6 +3342,7 @@ export function useCosmicLive() {
     };
 
     win.__onCosmicUnityAdsMessage = (message) => {
+      if (isPremiumRef.current) return;
       setAdSnackbarMessage(message);
       if (snackbarTimerRef.current !== null) {
         clearTimeout(snackbarTimerRef.current);
@@ -2847,7 +3356,8 @@ export function useCosmicLive() {
       const trigger: AdTriggerType =
         raw.trigger === 'app_load' ||
         raw.trigger === 'power_on' ||
-        raw.trigger === 'interval_4m'
+        raw.trigger === 'interval_4m' ||
+        raw.trigger === 'interval_3m'
           ? raw.trigger
           : 'interval_4m';
       const outcome: AdResolutionOutcome =
@@ -2874,17 +3384,29 @@ export function useCosmicLive() {
       });
     }
 
-    // Rule 1: App Open / Post-Load Trigger
-    const appLoadEval = evaluateAppLoadTrigger(adTriggerStateRef.current);
-    adTriggerStateRef.current = appLoadEval.state;
-    if (appLoadEval.shouldTriggerAd && appLoadEval.trigger) {
-      dispatchRewardedAdTrigger(appLoadEval.trigger);
+    // Rule 1: Immediate App Open / Sign-In Ad Trigger for Free users
+    if (userProfile) {
+      const appLoadEval = evaluateAppLoadTrigger(
+        adTriggerStateRef.current,
+        isPremiumRef.current,
+      );
+      adTriggerStateRef.current = appLoadEval.state;
+      if (appLoadEval.shouldTriggerAd && appLoadEval.trigger) {
+        dispatchRewardedAdTrigger(appLoadEval.trigger);
+      }
     }
 
-    // Rule 2: 4-Minute Active Interval Trigger (Both Normal & Badmash Modes)
+    // Rule 2: 4-Minute (Normal) / 3-Minute (Badmash) Active Loop for Free users; 0 ads for Pro
     const intervalId = window.setInterval(() => {
+      if (!userUidRef.current) return;
       const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
-      const step = advanceActiveTime(adTriggerStateRef.current, 1000, isVisible);
+      const step = advanceActiveTime(
+        adTriggerStateRef.current,
+        1000,
+        isVisible,
+        modeRef.current,
+        isPremiumRef.current,
+      );
       adTriggerStateRef.current = step.state;
       setAdElapsedActiveMs(step.state.elapsedActiveMs);
       if (step.shouldTriggerAd && step.trigger) {
@@ -2904,9 +3426,32 @@ export function useCosmicLive() {
       delete win.__onCosmicUnityAdsMessage;
       delete win.__onCosmicUnityAdsRuleEvent;
     };
-  }, [dispatchRewardedAdTrigger, handleAdResolution]);
+  }, [dispatchRewardedAdTrigger, handleAdResolution, userProfile]);
 
-  // Track active voice session duration in background, persist across app cuts, and reset at 40 minutes
+  // Track Free Normal Text active session duration (30m/day free limit)
+  useEffect(() => {
+    if (!userProfile || isPremium || activeChannel !== 'text' || mode !== 'normal') {
+      return;
+    }
+
+    const timerId = window.setInterval(() => {
+      const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (!isVisible) return;
+      if (transcriptsRef.current.length === 0 && !isChatResponding) return;
+      const nextQuota = recordQuotaDelta({ normalTextDeltaMs: 1000 });
+      const check = canUseTextMessage(nextQuota, 'normal', false);
+      if (!check.allowed) {
+        setUpgradePromptReason(
+          check.reason || 'Free Normal text limit reached (30 minutes today).',
+        );
+        setSubscriptionModalOpen(true);
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timerId);
+  }, [activeChannel, isChatResponding, isPremium, mode, recordQuotaDelta, userProfile]);
+
+  // Track active voice session duration + enforce 30m Normal / 15m Badmash Free limits (Unlimited for Pro)
   useEffect(() => {
     if (cosmicState === 'IDLE' || cosmicState === 'ERROR') {
       return;
@@ -2918,11 +3463,11 @@ export function useCosmicLive() {
         activeVoiceSessionStartedAtRef.current,
         Date.now(),
       );
-      if (shouldTerminate) {
+      if (shouldTerminate && !isPremiumRef.current) {
         addLog(
           'info',
           'gemini',
-          'Active voice session reached 40-minute limit; terminating connection and resetting session duration.',
+          'Active voice session reached maximum window; closing cleanly.',
         );
         persistDurationCheckpoint('limit_40m');
         activeVoiceSessionStartedAtRef.current = null;
@@ -2931,6 +3476,31 @@ export function useCosmicLive() {
         disconnect();
         return;
       }
+
+      if (!isPremiumRef.current) {
+        const quotaDelta =
+          modeRef.current === 'badmash'
+            ? { badmashVoiceDeltaMs: 1000 }
+            : { normalVoiceDeltaMs: 1000 };
+        const nextQuota = recordQuotaDelta(quotaDelta);
+        const voiceCheck = canUseVoiceSession(nextQuota, modeRef.current, false);
+        if (!voiceCheck.allowed) {
+          const reason =
+            voiceCheck.reason ||
+            'Free voice limit reached today. Upgrade to Cosmic Pro for unlimited voice sessions.';
+          addLog('info', 'gemini', reason);
+          setUpgradePromptReason(reason);
+          setSubscriptionModalOpen(true);
+          setErrorMessage(reason);
+          persistDurationCheckpoint('user_disconnect');
+          activeVoiceSessionStartedAtRef.current = null;
+          durationSegmentIdRef.current = null;
+          durationSegmentStartedAtRef.current = null;
+          disconnect();
+          return;
+        }
+      }
+
       setSessionDurationMs(elapsedMs);
       tickCount += 1;
       if (tickCount % 2 === 0) {
@@ -2959,7 +3529,7 @@ export function useCosmicLive() {
       window.removeEventListener('beforeunload', flushOnAppCut);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [addLog, cosmicState, disconnect, persistDurationCheckpoint]);
+  }, [addLog, cosmicState, disconnect, persistDurationCheckpoint, recordQuotaDelta]);
 
   const reloadRewardedAd = useCallback(async () => {
     const bridge = getCosmicNativeBridge();
@@ -3003,15 +3573,34 @@ export function useCosmicLive() {
   );
 
   const signOutAccount = useCallback(async () => {
+    disconnect();
     await signOutFirebaseUser();
     userUidRef.current = null;
     setUserProfile(null);
-  }, []);
+    bucketConvIdsRef.current = {
+      normal_text: null,
+      normal_voice: null,
+      badmash_text: null,
+      badmash_voice: null,
+    };
+    activeSessionIdRef.current = null;
+    setActiveConversationId(null);
+    transcriptsRef.current = [];
+    setTranscripts([]);
+  }, [disconnect]);
 
   const deleteAccountAndData = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    disconnect();
+    const uidBeforeDelete = userUidRef.current;
     const result = await deleteAllUserDataAndAccount();
     unifiedConversationsRef.current = [];
     setUnifiedConversations([]);
+    bucketConvIdsRef.current = {
+      normal_text: null,
+      normal_voice: null,
+      badmash_text: null,
+      badmash_voice: null,
+    };
     activeSessionIdRef.current = null;
     setActiveConversationId(null);
     transcriptsRef.current = [];
@@ -3020,16 +3609,22 @@ export function useCosmicLive() {
     badmash15PlusAcknowledgedRef.current = false;
     setBadmash15PlusAcknowledged(false);
     setMode('normal');
+    if (uidBeforeDelete) {
+      saveStoredEntitlement(uidBeforeDelete, createFreeEntitlementState());
+    }
     if (result.ok) {
       userUidRef.current = null;
       setUserProfile(null);
     }
     trackCosmicEvent('cosmic_account_data_deleted', { ok: result.ok });
     return { ok: result.ok, message: result.message };
-  }, []);
+  }, [disconnect]);
+
+  const activeAdInterval = getAdIntervalForMode(mode);
 
   return {
     mode,
+    activeChannel,
     cosmicState,
     isMicMuted,
     voiceOutputEnabled,
@@ -3057,6 +3652,7 @@ export function useCosmicLive() {
     powerOnAdNotice,
     lastAdRuleEvent,
     adElapsedActiveMs,
+    activeAdIntervalSec: activeAdInterval.intervalSec,
     sessionDurationMs,
     sessionDurationState,
     bridgeRuntime: bridgeEnv.current,
@@ -3064,10 +3660,30 @@ export function useCosmicLive() {
     userProfile,
     authLoading,
     syncingCloud,
+    entitlement,
+    isPremium,
+    usageQuota,
+    subscriptionModalOpen,
+    upgradePromptReason,
+    billingBusy,
+    billingStatusMessage,
+    billingErrorMessage,
     badmash15PlusAcknowledged,
     pendingBadmashDisclaimerOpen,
     blockedMessageIds,
     pendingPermissionDisclosure,
+    setActiveChannel,
+    openSubscriptionModal: (reason?: string) => {
+      setUpgradePromptReason(reason || null);
+      setBillingErrorMessage(null);
+      setSubscriptionModalOpen(true);
+    },
+    closeSubscriptionModal: () => {
+      setSubscriptionModalOpen(false);
+      setUpgradePromptReason(null);
+    },
+    purchaseSubscriptionPlan,
+    restorePlayPurchases,
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,

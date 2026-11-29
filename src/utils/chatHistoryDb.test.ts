@@ -165,6 +165,10 @@ describe('chatHistoryDb unified text & voice conversation storage', () => {
     assert.equal(filterAndSearchConversations(list, { filter: 'voice' }).length, 1);
     assert.equal(filterAndSearchConversations(list, { filter: 'normal' }).length, 1);
     assert.equal(filterAndSearchConversations(list, { filter: 'badmash' }).length, 1);
+    assert.equal(filterAndSearchConversations(list, { filter: 'normal_text' }).length, 1);
+    assert.equal(filterAndSearchConversations(list, { filter: 'normal_voice' }).length, 0);
+    assert.equal(filterAndSearchConversations(list, { filter: 'badmash_text' }).length, 0);
+    assert.equal(filterAndSearchConversations(list, { filter: 'badmash_voice' }).length, 1);
 
     const searchRes = filterAndSearchConversations(list, { query: 'kaccha limbu' });
     assert.equal(searchRes.length, 1);

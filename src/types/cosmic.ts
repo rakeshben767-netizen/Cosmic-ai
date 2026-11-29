@@ -230,7 +230,7 @@ export interface AudioDiagnosticsSnapshot {
   backendLatencyMs: number | null;
 }
 
-export type AdTriggerType = 'app_load' | 'power_on' | 'interval_4m';
+export type AdTriggerType = 'app_load' | 'power_on' | 'interval_4m' | 'interval_3m';
 
 export type AdResolutionOutcome =
   | 'completed'
@@ -245,8 +245,42 @@ export interface RewardedAdRuleEvent {
   trigger: AdTriggerType;
   grant_power_on: boolean;
   grant_badmash_mode: boolean;
-  next_interval_sec: 240;
+  next_interval_sec: 180 | 240;
 }
+
+export type SubscriptionPlanId =
+  | 'cosmic_pro_weekly_49'
+  | 'cosmic_pro_monthly_149'
+  | 'cosmic_pro_quarterly_299'
+  | 'cosmic_pro_yearly_999';
+
+export interface SubscriptionEntitlementState {
+  isPremium: boolean;
+  planId: SubscriptionPlanId | null;
+  status: 'free' | 'active';
+  expiresAt: number | null;
+  source: 'none' | 'google_play' | 'server';
+  verifiedAt: number | null;
+  entitlementToken: string | null;
+}
+
+export interface UsageQuotaSnapshot {
+  dateKey: string;
+  normalTextMs: number;
+  normalVoiceMs: number;
+  badmashTextCount: number;
+  badmashVoiceMs: number;
+  liveSearchCount: number;
+  updatedAt: number;
+}
+
+export type ConversationChannel = 'text' | 'voice';
+
+export type ConversationBucketKey =
+  | 'normal_text'
+  | 'normal_voice'
+  | 'badmash_text'
+  | 'badmash_voice';
 
 export interface UnityPlacementSnapshot {
   placementId: string;

@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
 import com.cosmicai.ads.UnityAdsManager
 import com.cosmicai.app.MainActivity
+import com.cosmicai.billing.PlayBillingManager
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -356,7 +357,7 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun triggerRewardedAd(trigger: String?): String {
         val cleanTrigger = when (trigger?.trim()) {
-            "app_load", "power_on", "interval_4m" -> trigger.trim()
+            "app_load", "power_on", "interval_4m", "interval_3m" -> trigger.trim()
             else -> "interval_4m"
         }
         UnityAdsManager.requestOrShowRewarded(cleanTrigger)
@@ -371,5 +372,16 @@ class CosmicNativeBridge(private val context: Context) {
     fun reloadRewardedAd(): String {
         UnityAdsManager.loadRewarded()
         return jsonResult(true, "Rewarded ad reload requested.")
+    }
+
+    @JavascriptInterface
+    fun launchSubscriptionPurchase(productId: String?): String {
+        val id = productId?.trim() ?: ""
+        return PlayBillingManager.launchSubscriptionPurchase(id).toString()
+    }
+
+    @JavascriptInterface
+    fun queryActiveSubscriptions(): String {
+        return PlayBillingManager.requestActiveSubscriptionsCheck().toString()
     }
 }

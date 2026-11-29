@@ -63,4 +63,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.material)
     implementation(libs.unity.ads)
+    implementation(libs.play.billing.ktx)
 }

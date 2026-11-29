@@ -409,10 +409,14 @@ object UnityAdsManager {
         }
     }
 
+    private fun intervalSecFor(trigger: String): Int {
+        return if (trigger == "interval_3m") 180 else INTERVAL_SEC
+    }
+
     fun requestOrShowRewarded(trigger: String) {
         scope.launch {
             val normalizedTrigger = when (trigger) {
-                "app_load", "power_on", "interval_4m" -> trigger
+                "app_load", "power_on", "interval_4m", "interval_3m" -> trigger
                 else -> "interval_4m"
             }
 
@@ -427,7 +431,7 @@ object UnityAdsManager {
                         trigger = normalizedTrigger,
                         grantPowerOn = false,
                         grantBadmashMode = false,
-                        nextIntervalSec = INTERVAL_SEC,
+                        nextIntervalSec = intervalSecFor(normalizedTrigger),
                         outcome = "ad_not_loaded"
                     )
                 )
@@ -464,7 +468,7 @@ object UnityAdsManager {
                 return@launch
             }
 
-            // For interval_4m when not yet loaded: trigger initialize/load and reset 4m timer cleanly
+            // For interval_3m / interval_4m when not yet loaded: trigger initialize/load and reset timer cleanly
             if (sdkPhase == SdkInitPhase.UNINITIALIZED || sdkPhase == SdkInitPhase.FAILED) {
                 appContext?.let { initialize(it) }
             } else if (rewardedPhase == PlacementLoadPhase.IDLE || rewardedPhase == PlacementLoadPhase.FAILED) {
@@ -475,7 +479,7 @@ object UnityAdsManager {
                     trigger = normalizedTrigger,
                     grantPowerOn = false,
                     grantBadmashMode = false,
-                    nextIntervalSec = INTERVAL_SEC,
+                    nextIntervalSec = intervalSecFor(normalizedTrigger),
                     outcome = "not_ready"
                 )
             )

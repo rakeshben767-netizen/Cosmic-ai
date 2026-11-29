@@ -27,6 +27,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.cosmicai.ads.UnityAdsManager
+import com.cosmicai.billing.PlayBillingManager
 import com.cosmicai.bridge.CosmicNativeBridge
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.flow.combine
@@ -131,7 +132,10 @@ class MainActivity : AppCompatActivity() {
 
         UnityAdsManager.attachActivity(this)
         UnityAdsManager.initialize(applicationContext)
+        PlayBillingManager.attachActivity(this)
+        PlayBillingManager.initialize(applicationContext)
         observeUnityAds()
+        observePlayBilling()
 
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -274,6 +278,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun observePlayBilling() {
+        lifecycleScope.launch {
+            PlayBillingManager.billingEvents.collect { event ->
+                val payload = event.toString()
+                webView.evaluateJavascript(
+                    "window.__onCosmicPlayBillingEvent && window.__onCosmicPlayBillingEvent($payload);",
+                    null
+                )
+            }
+        }
+    }
+
     private fun pushUnityStateToWebView() {
         val snapshotJson = UnityAdsManager.getSnapshotJson().toString()
         webView.evaluateJavascript(
@@ -286,6 +302,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isActivityResumed = true
         UnityAdsManager.attachActivity(this)
+        PlayBillingManager.attachActivity(this)
         while (true) {
             val msg = pendingSnackbarMessages.removeFirstOrNull() ?: break
             Snackbar.make(rootContainer, msg, Snackbar.LENGTH_LONG).show()
@@ -300,6 +317,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         UnityAdsManager.detachActivity(this)
+        PlayBillingManager.detachActivity(this)
         webView.destroy()
         super.onDestroy()
     }

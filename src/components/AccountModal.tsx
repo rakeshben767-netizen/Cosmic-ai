@@ -18,6 +18,9 @@ interface AccountModalProps {
   userProfile: CosmicUserProfile | null;
   authLoading: boolean;
   syncingCloud: boolean;
+  isPremium?: boolean;
+  activePlanLabel?: string | null;
+  onOpenSubscription?: () => void;
   onClose: () => void;
   onGoogleSignIn: () => Promise<void>;
   onStartPhoneOtp: (phoneNumber: string, recaptchaContainerId: string) => Promise<ConfirmationResult>;
@@ -31,6 +34,9 @@ export function AccountModal({
   userProfile,
   authLoading,
   syncingCloud,
+  isPremium = false,
+  activePlanLabel = null,
+  onOpenSubscription,
   onClose,
   onGoogleSignIn,
   onStartPhoneOtp,
@@ -248,8 +254,22 @@ export function AccountModal({
                     <Crown className="h-3 w-3 text-amber-300" />
                     <span>Account Plan</span>
                   </div>
-                  <div className="mt-0.5 font-semibold uppercase text-slate-100">
-                    {userProfile.subscriptionTier}
+                  <div className="mt-0.5 flex items-center justify-between gap-2">
+                    <span className="font-semibold uppercase text-slate-100">
+                      {isPremium ? activePlanLabel || 'PRO' : 'FREE'}
+                    </span>
+                    {onOpenSubscription && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenSubscription();
+                        }}
+                        className="font-semibold text-amber-300 hover:text-amber-200"
+                      >
+                        {isPremium ? 'Manage' : 'Upgrade'}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
