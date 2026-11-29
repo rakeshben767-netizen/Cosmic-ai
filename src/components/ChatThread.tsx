@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Flag,
   Globe,
   Mic,
   RotateCw,
@@ -24,10 +25,12 @@ interface ChatThreadProps {
   mode: CosmicMode;
   isResponding: boolean;
   liveKnowledge: LiveKnowledgeSearchResult | null;
+  blockedMessageIds?: Set<string>;
   onClearLiveKnowledge: () => void;
   onQuickPrompt: (prompt: string) => void;
   onSpeakMessage: (text: string, msgMode: CosmicMode) => void;
   onRetryPrompt?: (prompt: string) => void;
+  onReportMessage?: (entry: TranscriptEntry) => void;
 }
 
 function formatMessageTime(ts: number): string {
@@ -69,10 +72,12 @@ export function ChatThread({
   mode,
   isResponding,
   liveKnowledge,
+  blockedMessageIds,
   onClearLiveKnowledge,
   onQuickPrompt,
   onSpeakMessage,
   onRetryPrompt,
+  onReportMessage,
 }: ChatThreadProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [reactions, setReactions] = useState<Record<string, 'up' | 'down'>>({});
@@ -81,7 +86,10 @@ export function ChatThread({
   const longPressTimerRef = useRef<number | null>(null);
 
   const isBadmash = mode === 'badmash';
-  const lastMessage = messages[messages.length - 1];
+  const visibleMessages = blockedMessageIds
+    ? messages.filter((entry) => !blockedMessageIds.has(entry.id))
+    : messages;
+  const lastMessage = visibleMessages[visibleMessages.length - 1];
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -138,8 +146,8 @@ export function ChatThread({
     }
   };
 
-  const lastUserMessage = [...messages].reverse().find((m) => m.speaker === 'user');
-  const latestCosmicId = [...messages].reverse().find((m) => m.speaker === 'cosmic')?.id;
+  const lastUserMessage = [...visibleMessages].reverse().find((m) => m.speaker === 'user');
+  const latestCosmicId = [...visibleMessages].reverse().find((m) => m.speaker === 'cosmic')?.id;
 
   const followUps = isBadmash
     ? [
@@ -153,6 +161,8 @@ export function ChatThread({
         'Ek real example batao',
       ];
 
+  const isEmptyState = visibleMessages.length === 0 && !isResponding;
+
   return (
     <div
       ref={scrollContainerRef}
@@ -161,11 +171,13 @@ export function ChatThread({
     >
       <div
         data-testid="chat-messages-scroll"
-        className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-end gap-4 pb-2"
+        className={`mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4 pb-2 ${
+          isEmptyState ? 'justify-center' : 'justify-end'
+        }`}
       >
-        {messages.length > 0 || isResponding ? (
+        {!isEmptyState ? (
           <div className="flex flex-col gap-3.5 pt-1">
-            {messages.map((entry) => {
+            {visibleMessages.map((entry) => {
               const isUser = entry.speaker === 'user';
               const entryBadmash = entry.mode === 'badmash';
               const isVoice = entry.messageType === 'VOICE';
@@ -346,6 +358,19 @@ export function ChatThread({
                           <span className="hidden sm:inline">Retry</span>
                         </button>
                       )}
+
+                      {onReportMessage && (
+                        <button
+                          type="button"
+                          onClick={() => onReportMessage(entry)}
+                          data-testid={`report-message-${entry.id}`}
+                          aria-label="Report or block reply"
+                          title="Report or Block Response"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-amber-500/15 hover:text-amber-300"
+                        >
+                          <Flag className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -444,7 +469,37 @@ export function ChatThread({
               </div>
             )}
           </div>
-        ) : null}
+        ) : (
+          <div
+            data-testid="chat-empty-emblem"
+            className="flex flex-1 flex-col items-center justify-center py-6"
+          >
+            <div className="relative flex items-center justify-center">
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute -inset-6 rounded-full blur-2xl transition-colors duration-700 ${
+                  isBadmash
+                    ? 'bg-gradient-to-tr from-rose-500/25 via-fuchsia-500/20 to-violet-500/25'
+                    : 'bg-gradient-to-tr from-sky-500/25 via-cyan-400/20 to-indigo-500/25'
+                }`}
+              />
+              <div
+                className={`relative h-44 w-44 overflow-hidden rounded-full border p-1 shadow-2xl transition-all duration-500 sm:h-52 sm:w-52 ${
+                  isBadmash
+                    ? 'border-rose-400/45 bg-rose-950/30 shadow-[0_0_45px_rgba(244,63,94,0.28)]'
+                    : 'border-sky-400/45 bg-sky-950/30 shadow-[0_0_45px_rgba(56,189,248,0.26)]'
+                }`}
+              >
+                <img
+                  src="/assets/aistudio/IMG_20261129_155457_c3c357ce.png"
+                  alt="COSMIC AI"
+                  draggable={false}
+                  className="h-full w-full rounded-full object-cover"
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         <div ref={bottomAnchorRef} />
       </div>

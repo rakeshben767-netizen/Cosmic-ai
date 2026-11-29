@@ -1,0 +1,4 @@
+# COSMIC AI (com.cosmicai.app) — Authorized Digital Sellers (app-ads.txt)
+# Host this file at the root of your developer website (https://yourdomain.com/app-ads.txt)
+# Replace REPLACE_WITH_YOUR_UNITY_PUBLISHER_ID with your Unity Ads Organization/Publisher ID from Unity Dashboard -> Monetization.
+unityads.com, REPLACE_WITH_YOUR_UNITY_PUBLISHER_ID, DIRECT, 96c29285c9124b4d

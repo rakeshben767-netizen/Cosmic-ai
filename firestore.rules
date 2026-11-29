@@ -1,0 +1,290 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'displayName',
+        'provider',
+        'subscriptionTier',
+        'ageAcknowledged15Plus',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'displayName',
+        'email',
+        'phoneNumber',
+        'photoURL',
+        'provider',
+        'subscriptionTier',
+        'ageAcknowledged15Plus',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string && data.uid == userId && isValidId(data.uid)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && isValidOptionalString(data, 'email', 160)
+      && isValidOptionalString(data, 'phoneNumber', 32)
+      && isValidOptionalString(data, 'photoURL', 512)
+      && data.provider in ['google', 'phone', 'unknown']
+      && data.subscriptionTier in ['free', 'pro']
+      && data.ageAcknowledged15Plus is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, userId, convId) {
+      return data.keys().hasAll([
+        'conversationId',
+        'userId',
+        'title',
+        'activeMode',
+        'conversationType',
+        'messageCount',
+        'clientCreatedAt',
+        'clientUpdatedAt',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'conversationId',
+        'userId',
+        'title',
+        'activeMode',
+        'conversationType',
+        'messageCount',
+        'clientCreatedAt',
+        'clientUpdatedAt',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.conversationId is string && data.conversationId == convId && isValidId(data.conversationId)
+      && data.userId is string && data.userId == userId && isValidId(data.userId)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.activeMode in ['normal', 'badmash']
+      && data.conversationType in ['TEXT', 'VOICE', 'MIXED']
+      && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+      && data.clientCreatedAt is int && data.clientCreatedAt > 0
+      && data.clientUpdatedAt is int && data.clientUpdatedAt >= data.clientCreatedAt
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, convId, msgId) {
+      return data.keys().hasAll([
+        'messageId',
+        'conversationId',
+        'userId',
+        'messageText',
+        'sender',
+        'messageType',
+        'activeMode',
+        'timestamp',
+        'messageOrder',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'messageId',
+        'conversationId',
+        'userId',
+        'messageText',
+        'sender',
+        'messageType',
+        'activeMode',
+        'timestamp',
+        'messageOrder',
+        'createdAt'
+      ])
+      && data.messageId is string && data.messageId == msgId && isValidId(data.messageId)
+      && data.conversationId is string && data.conversationId == convId && isValidId(data.conversationId)
+      && data.userId is string && data.userId == userId && isValidId(data.userId)
+      && data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 8000
+      && data.sender in ['user', 'cosmic']
+      && data.messageType in ['TEXT', 'VOICE', 'AI_RESPONSE']
+      && data.activeMode in ['normal', 'badmash']
+      && data.timestamp is int && data.timestamp > 0
+      && data.messageOrder is int && data.messageOrder >= 0 && data.messageOrder <= 10000
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSafetyReport(data, userId, reportId) {
+      return data.keys().hasAll([
+        'reportId',
+        'userId',
+        'messageId',
+        'conversationId',
+        'messageExcerpt',
+        'mode',
+        'reason',
+        'actionTaken',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'reportId',
+        'userId',
+        'messageId',
+        'conversationId',
+        'messageExcerpt',
+        'mode',
+        'reason',
+        'actionTaken',
+        'createdAt'
+      ])
+      && data.reportId is string && data.reportId == reportId && isValidId(data.reportId)
+      && data.userId is string && data.userId == userId && isValidId(data.userId)
+      && data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 128
+      && data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128
+      && data.messageExcerpt is string && data.messageExcerpt.size() >= 1 && data.messageExcerpt.size() <= 500
+      && data.mode in ['normal', 'badmash']
+      && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120
+      && data.actionTaken in ['report', 'block']
+      && data.createdAt is timestamp;
+    }
+
+    // Pillar 6: PII Isolation — only the authenticated owner can read/write their profile
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().subscriptionTier == 'free'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().provider == existing().provider
+        && incoming().subscriptionTier == existing().subscriptionTier
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'phoneNumber',
+          'photoURL',
+          'ageAcknowledged15Plus',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // User's Unified Conversations
+      match /conversations/{conversationId} {
+        allow get: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(conversationId)
+          && isOwner(userId)
+          && isValidConversation(incoming(), userId, conversationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(conversationId)
+          && isOwner(userId)
+          && isValidConversation(incoming(), userId, conversationId)
+          && incoming().conversationId == existing().conversationId
+          && incoming().userId == existing().userId
+          && incoming().clientCreatedAt == existing().clientCreatedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'activeMode',
+            'conversationType',
+            'messageCount',
+            'clientUpdatedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(conversationId) && isOwner(userId);
+
+        // Messages Subcollection (Pillar 1 Master Gate verifies parent conversation exists & matches userId)
+        match /messages/{messageId} {
+          allow get: if isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isOwner(userId);
+          allow list: if isValidId(userId)
+            && isValidId(conversationId)
+            && isOwner(userId)
+            && existing().userId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidChatMessage(incoming(), userId, conversationId, messageId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId));
+          allow update: if isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isValidChatMessage(incoming(), userId, conversationId, messageId)
+            && incoming().messageId == existing().messageId
+            && incoming().conversationId == existing().conversationId
+            && incoming().userId == existing().userId
+            && incoming().sender == existing().sender
+            && incoming().messageOrder == existing().messageOrder
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['messageText', 'timestamp'])
+            && get(/databases/$(database)/documents/users/$(userId)/conversations/$(conversationId)).data.userId == request.auth.uid;
+          allow delete: if isValidId(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isOwner(userId);
+        }
+      }
+
+      // Safety Reports & Blocked Responses
+      match /safetyReports/{reportId} {
+        allow get: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(reportId)
+          && isOwner(userId)
+          && isValidSafetyReport(incoming(), userId, reportId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+      }
+    }
+  }
+}

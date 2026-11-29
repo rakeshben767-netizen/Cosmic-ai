@@ -17,6 +17,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -179,7 +180,19 @@ class MainActivity : AppCompatActivity() {
                     if (missing.isNotEmpty()) {
                         pendingWebPermissionRequest?.deny()
                         pendingWebPermissionRequest = request
-                        requestPermissionsLauncher.launch(missing.toTypedArray())
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Why COSMIC AI needs Microphone")
+                            .setMessage("Microphone access is used only while live voice mode or voice dictation is active so you can talk with Cosmic AI. If you decline, text chat continues to work smoothly.")
+                            .setPositiveButton("Continue") { _, _ ->
+                                requestPermissionsLauncher.launch(missing.toTypedArray())
+                            }
+                            .setNegativeButton("Not Now") { _, _ ->
+                                val pending = pendingWebPermissionRequest
+                                pendingWebPermissionRequest = null
+                                pending?.deny()
+                            }
+                            .setCancelable(false)
+                            .show()
                     } else {
                         request.grant(request.resources)
                     }
@@ -208,7 +221,14 @@ class MainActivity : AppCompatActivity() {
     fun requestContactsPermissionOnDemand() {
         runOnUiThread {
             if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
-                requestPermissionsLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                AlertDialog.Builder(this)
+                    .setTitle("Why COSMIC AI needs Contacts")
+                    .setMessage("Contacts permission is only used on-device when you ask Cosmic AI to find a contact for WhatsApp or the Phone dialer. Contacts are never uploaded in bulk, and the app continues normally if you decline.")
+                    .setPositiveButton("Allow Access") { _, _ ->
+                        requestPermissionsLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                    }
+                    .setNegativeButton("Decline", null)
+                    .show()
             }
         }
     }

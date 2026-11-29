@@ -182,22 +182,12 @@ class CosmicNativeBridge(private val context: Context) {
         if (!Regex("^\\+?[0-9]{7,15}$").matches(cleaned)) {
             return jsonResult(false, "Invalid phone number format.")
         }
-        val hasCallPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CALL_PHONE
-        ) == PackageManager.PERMISSION_GRANTED
-
-        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
         return try {
-            val intent = Intent(action, Uri.parse("tel:$cleaned")).apply {
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            if (hasCallPerm) {
-                jsonResult(true, "Calling $cleaned.")
-            } else {
-                jsonResult(true, "Opened dialer for $cleaned. Tap call to confirm.")
-            }
+            jsonResult(true, "Opened phone dialer for $cleaned. Tap call to confirm.")
         } catch (e: Exception) {
             jsonResult(false, "Unable to open phone dialer: ${e.message}")
         }

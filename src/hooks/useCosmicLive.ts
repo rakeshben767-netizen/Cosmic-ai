@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ConfirmationResult } from 'firebase/auth';
+import type { PermissionDisclosureKind } from '../components/PermissionDisclosureModal.tsx';
 import {
   DEFAULT_COSMIC_FEATURES,
   type ActionLogEntry,
@@ -10,12 +12,15 @@ import {
   type CosmicFeaturesConfig,
   type CosmicMode,
   type CosmicState,
+  type CosmicUserProfile,
   type DiagnosticLogEntry,
   type LiveKnowledgeSearchResult,
   type MessageType,
   type PendingWhatsAppDraft,
   type RewardedAdRuleEvent,
   type SafeActionName,
+  type SafetyReportReason,
+  type SafetyReportRecord,
   type ToolCallPayload,
   type ToolResponsePayload,
   type TranscriptEntry,
@@ -40,7 +45,9 @@ import {
   loadUnifiedConversationsSync,
   loadVoiceOutputPreference,
   persistUnifiedConversation,
+  saveUnifiedConversationsSync,
   saveVoiceOutputPreference,
+  sortConversationsNewestFirst,
 } from '../utils/chatHistoryDb.ts';
 import {
   base64ToUint8,
@@ -71,6 +78,22 @@ import {
   type PersistedSessionDurationState,
   type SessionEndReason,
 } from '../utils/sessionDuration.ts';
+import {
+  confirmPhoneOtpCode,
+  deleteAllUserDataAndAccount,
+  deleteConversationFromCloud,
+  ensureUserProfile,
+  fetchConversationsFromCloud,
+  firebaseAuth,
+  getCurrentUserIdToken,
+  saveSafetyReportToCloud,
+  signInWithGoogleAccount,
+  signOutFirebaseUser,
+  startPhoneOtpVerification,
+  subscribeAuthState,
+  syncConversationToCloud,
+} from '../services/firebaseClient.ts';
+import { reportCosmicError, trackCosmicEvent } from '../services/telemetryService.ts';
 
 const WORKLET_PROCESSOR_CODE = `
 class CosmicMicProcessor extends AudioWorkletProcessor {
@@ -148,6 +171,48 @@ const DEFAULT_ANDROID_BACKEND_URL =
   'https://cosmic-ai-2.ai.studio';
 const BACKEND_STORAGE_KEY = 'cosmic_backend_url';
 const FEATURES_STORAGE_KEY = 'cosmic_features_config';
+const BADMASH_15PLUS_ACK_KEY = 'cosmic_badmash_15plus_ack';
+const BLOCKED_MESSAGES_KEY = 'cosmic_blocked_messages_v1';
+const SAFETY_REPORTS_KEY = 'cosmic_safety_reports_v1';
+const MIC_DISCLOSURE_KEY = 'cosmic_perm_disclosure_mic_v1';
+const CONTACTS_DISCLOSURE_KEY = 'cosmic_perm_disclosure_contacts_v1';
+
+function loadBooleanStorageFlag(key: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function saveBooleanStorageFlag(key: string, value: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (value) {
+      window.localStorage.setItem(key, 'true');
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadBlockedMessageIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(BLOCKED_MESSAGES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
 
 function isPackagedApkOrigin(): boolean {
   if (typeof window === 'undefined') return false;
@@ -316,6 +381,18 @@ export function useCosmicLive() {
   const [powerOnAdNotice, setPowerOnAdNotice] = useState<string | null>(null);
   const [lastAdRuleEvent, setLastAdRuleEvent] = useState<RewardedAdRuleEvent | null>(null);
   const [adElapsedActiveMs, setAdElapsedActiveMs] = useState<number>(0);
+  const [userProfile, setUserProfile] = useState<CosmicUserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
+  const [badmash15PlusAcknowledged, setBadmash15PlusAcknowledged] = useState<boolean>(() =>
+    loadBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY),
+  );
+  const [pendingBadmashDisclaimerOpen, setPendingBadmashDisclaimerOpen] = useState<boolean>(false);
+  const [blockedMessageIds, setBlockedMessageIds] = useState<Set<string>>(() =>
+    loadBlockedMessageIds(),
+  );
+  const [pendingPermissionDisclosure, setPendingPermissionDisclosure] =
+    useState<PermissionDisclosureKind | null>(null);
   const [sessionDurationState, setSessionDurationState] = useState<PersistedSessionDurationState>(
     () => loadPersistedSessionDurationState(),
   );
@@ -358,6 +435,9 @@ export function useCosmicLive() {
   const durationSegmentIdRef = useRef<string | null>(null);
   const durationSegmentStartedAtRef = useRef<number | null>(null);
   const audioLevelRef = useRef<number>(0);
+  const userUidRef = useRef<string | null>(null);
+  const badmash15PlusAcknowledgedRef = useRef<boolean>(badmash15PlusAcknowledged);
+  const pendingDisclosureActionRef = useRef<(() => void) | null>(null);
 
   // Persistent single AudioContext + Badmash Husky/Bass EQ -> Compressor -> GainNode -> Analyser -> destination
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -456,6 +536,10 @@ export function useCosmicLive() {
     sessionDurationStateRef.current = sessionDurationState;
   }, [sessionDurationState]);
 
+  useEffect(() => {
+    badmash15PlusAcknowledgedRef.current = badmash15PlusAcknowledged;
+  }, [badmash15PlusAcknowledged]);
+
   // Hydrate full persistent unified conversation history from IndexedDB on mount
   useEffect(() => {
     let cancelled = false;
@@ -466,6 +550,82 @@ export function useCosmicLive() {
     });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  // Subscribe to Firebase Authentication & sync cloud conversations/profile
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = subscribeAuthState((user) => {
+      if (cancelled) return;
+      if (!user) {
+        userUidRef.current = null;
+        setUserProfile(null);
+        setAuthLoading(false);
+        setSyncingCloud(false);
+        return;
+      }
+
+      userUidRef.current = user.uid;
+      setAuthLoading(false);
+      setSyncingCloud(true);
+
+      void (async () => {
+        try {
+          const profile = await ensureUserProfile(user, badmash15PlusAcknowledgedRef.current);
+          if (cancelled) return;
+          setUserProfile(profile);
+          if (profile.ageAcknowledged15Plus && !badmash15PlusAcknowledgedRef.current) {
+            badmash15PlusAcknowledgedRef.current = true;
+            setBadmash15PlusAcknowledged(true);
+            saveBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY, true);
+          }
+
+          const cloudConversations = await fetchConversationsFromCloud(user.uid);
+          if (cancelled) return;
+
+          const mergedMap = new Map<string, ConversationEntity>();
+          for (const localConv of unifiedConversationsRef.current) {
+            mergedMap.set(localConv.conversationId, localConv);
+          }
+          for (const cloudConv of cloudConversations) {
+            const existing = mergedMap.get(cloudConv.conversationId);
+            if (
+              !existing ||
+              cloudConv.updatedAt > existing.updatedAt ||
+              (cloudConv.updatedAt === existing.updatedAt &&
+                cloudConv.messages.length > existing.messages.length)
+            ) {
+              mergedMap.set(cloudConv.conversationId, cloudConv);
+            }
+          }
+
+          const merged = sortConversationsNewestFirst(Array.from(mergedMap.values()));
+          unifiedConversationsRef.current = merged;
+          setUnifiedConversations(merged);
+          saveUnifiedConversationsSync(merged);
+          for (const conv of merged.slice(0, 10)) {
+            void persistUnifiedConversation(conv);
+          }
+
+          const cloudIds = new Set(cloudConversations.map((c) => c.conversationId));
+          const toUpload = merged.filter((c) => !cloudIds.has(c.conversationId)).slice(0, 8);
+          for (const conv of toUpload) {
+            await syncConversationToCloud(user.uid, conv);
+          }
+        } catch (err) {
+          reportCosmicError(err, 'firebase_auth_sync');
+        } finally {
+          if (!cancelled) {
+            setSyncingCloud(false);
+          }
+        }
+      })();
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
     };
   }, []);
 
@@ -556,11 +716,17 @@ export function useCosmicLive() {
       setTranscripts(nextTranscripts);
 
       void persistUnifiedConversation(result.updatedConversation, result.conversations);
+      if (userUidRef.current) {
+        void syncConversationToCloud(userUidRef.current, result.updatedConversation).catch((err) => {
+          reportCosmicError(err, 'cloud_sync_append');
+        });
+      }
     },
     [],
   );
 
   const clearRecentSessions = useCallback(() => {
+    const existingIds = unifiedConversationsRef.current.map((c) => c.conversationId);
     void clearAllUnifiedConversations();
     unifiedConversationsRef.current = [];
     setUnifiedConversations([]);
@@ -568,6 +734,12 @@ export function useCosmicLive() {
     setActiveConversationId(null);
     transcriptsRef.current = [];
     setTranscripts([]);
+    if (userUidRef.current) {
+      const uid = userUidRef.current;
+      for (const id of existingIds.slice(0, 25)) {
+        void deleteConversationFromCloud(uid, id).catch(() => {});
+      }
+    }
     addLog('info', 'gemini', 'Cleared all saved unified conversation history.');
   }, [addLog]);
 
@@ -585,6 +757,11 @@ export function useCosmicLive() {
         setTranscripts([]);
       }
       void deleteUnifiedConversation(conversationId, next);
+      if (userUidRef.current) {
+        void deleteConversationFromCloud(userUidRef.current, conversationId).catch((err) => {
+          reportCosmicError(err, 'cloud_delete_conversation');
+        });
+      }
       addLog('info', 'gemini', `Deleted conversation ${conversationId} from history.`);
     },
     [addLog],
@@ -1705,9 +1882,13 @@ export function useCosmicLive() {
 
       const base = resolveHttpBaseUrl(backendUrlRef.current);
       try {
+        const idToken = await getCurrentUserIdToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+
         const res = await fetch(`${base}/api/tts`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ text: text.slice(0, 800), mode: speakMode }),
         });
         if (!force && !voiceOutputEnabledRef.current) return;
@@ -1856,6 +2037,10 @@ export function useCosmicLive() {
           errorMessage?: string;
         } = { parsed: null };
 
+        const idToken = await getCurrentUserIdToken();
+        const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+
         const candidateBases =
           base && !isPackagedApkOrigin() ? [base, ''] : [base, base];
 
@@ -1863,7 +2048,7 @@ export function useCosmicLive() {
           const targetBase = candidateBases[attempt];
           res = await fetch(`${targetBase}/api/chat`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: reqHeaders,
             body: requestBody,
           });
           parsedResult = await safeParseJsonResponse(res, 'Cosmic Chat API');
@@ -2084,21 +2269,58 @@ export function useCosmicLive() {
     }
   }, [dispatchRewardedAdTrigger]);
 
+  const requestPermissionWithDisclosure = useCallback(
+    (kind: PermissionDisclosureKind, onProceed: () => void) => {
+      const storageKey = kind === 'microphone' ? MIC_DISCLOSURE_KEY : CONTACTS_DISCLOSURE_KEY;
+      const alreadyAck = loadBooleanStorageFlag(storageKey);
+      const micAlreadyGranted =
+        kind === 'microphone' && diagnostics.micPermission === 'granted';
+
+      if (alreadyAck || micAlreadyGranted) {
+        onProceed();
+        return;
+      }
+
+      pendingDisclosureActionRef.current = onProceed;
+      setPendingPermissionDisclosure(kind);
+    },
+    [diagnostics.micPermission],
+  );
+
+  const confirmPermissionDisclosure = useCallback(() => {
+    const kind = pendingPermissionDisclosure;
+    if (!kind) return;
+    const storageKey = kind === 'microphone' ? MIC_DISCLOSURE_KEY : CONTACTS_DISCLOSURE_KEY;
+    saveBooleanStorageFlag(storageKey, true);
+    setPendingPermissionDisclosure(null);
+    const nextAction = pendingDisclosureActionRef.current;
+    pendingDisclosureActionRef.current = null;
+    nextAction?.();
+  }, [pendingPermissionDisclosure]);
+
+  const dismissPermissionDisclosure = useCallback(() => {
+    setPendingPermissionDisclosure(null);
+    pendingDisclosureActionRef.current = null;
+    addLog('info', 'mic', 'Permission disclosure declined; continuing smoothly with text chat.');
+  }, [addLog]);
+
   const togglePower = useCallback(async () => {
     if (stateRef.current === 'IDLE' || stateRef.current === 'ERROR') {
-      requestPowerOnWithAd();
+      requestPermissionWithDisclosure('microphone', requestPowerOnWithAd);
     } else {
       disconnect();
     }
-  }, [disconnect, requestPowerOnWithAd]);
+  }, [disconnect, requestPermissionWithDisclosure, requestPowerOnWithAd]);
 
   const toggleMicMute = useCallback(async () => {
     if (stateRef.current === 'IDLE' || stateRef.current === 'ERROR') {
-      requestPowerOnWithAd();
+      requestPermissionWithDisclosure('microphone', requestPowerOnWithAd);
       return;
     }
     if (!micStreamRef.current) {
-      await retryMicrophone();
+      requestPermissionWithDisclosure('microphone', () => {
+        void retryMicrophone();
+      });
       return;
     }
     setIsMicMuted((prev) => {
@@ -2106,11 +2328,124 @@ export function useCosmicLive() {
       addLog('info', 'mic', next ? 'Microphone muted.' : 'Microphone unmuted.');
       return next;
     });
-  }, [addLog, requestPowerOnWithAd, retryMicrophone]);
+  }, [addLog, requestPermissionWithDisclosure, requestPowerOnWithAd, retryMicrophone]);
 
   const toggleBadmashMode = useCallback(() => {
-    setModeDirect(modeRef.current === 'badmash' ? 'normal' : 'badmash');
+    if (modeRef.current === 'badmash') {
+      setModeDirect('normal');
+      trackCosmicEvent('cosmic_mode_switch', { mode: 'normal' });
+      return;
+    }
+    if (badmash15PlusAcknowledgedRef.current) {
+      setModeDirect('badmash');
+      trackCosmicEvent('cosmic_mode_switch', { mode: 'badmash' });
+    } else {
+      setPendingBadmashDisclaimerOpen(true);
+    }
   }, [setModeDirect]);
+
+  const confirmBadmash15Plus = useCallback(() => {
+    badmash15PlusAcknowledgedRef.current = true;
+    setBadmash15PlusAcknowledged(true);
+    saveBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY, true);
+    setPendingBadmashDisclaimerOpen(false);
+    setModeDirect('badmash');
+    trackCosmicEvent('badmash_15plus_accepted', { mode: 'badmash' });
+    if (firebaseAuth.currentUser) {
+      void ensureUserProfile(firebaseAuth.currentUser, true)
+        .then((p) => setUserProfile(p))
+        .catch(() => {});
+    }
+  }, [setModeDirect]);
+
+  const cancelBadmash15Plus = useCallback(() => {
+    setPendingBadmashDisclaimerOpen(false);
+  }, []);
+
+  const reportOrBlockMessage = useCallback(
+    async (payload: {
+      entry: TranscriptEntry;
+      reason: SafetyReportReason;
+      actionTaken: 'report' | 'block';
+    }) => {
+      const { entry, reason, actionTaken } = payload;
+      const reportRecord: SafetyReportRecord = {
+        reportId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        messageId: entry.id,
+        conversationId: activeSessionIdRef.current || 'active',
+        messageExcerpt: entry.text.slice(0, 400),
+        mode: entry.mode,
+        reason,
+        actionTaken,
+        timestamp: Date.now(),
+      };
+
+      if (typeof window !== 'undefined') {
+        try {
+          const prevRaw = window.localStorage.getItem(SAFETY_REPORTS_KEY);
+          const prevList = prevRaw ? (JSON.parse(prevRaw) as SafetyReportRecord[]) : [];
+          const nextList = [reportRecord, ...(Array.isArray(prevList) ? prevList : [])].slice(0, 50);
+          window.localStorage.setItem(SAFETY_REPORTS_KEY, JSON.stringify(nextList));
+        } catch {
+          // ignore storage errors
+        }
+      }
+
+      if (actionTaken === 'block') {
+        setBlockedMessageIds((prev) => {
+          const next = new Set(prev);
+          next.add(entry.id);
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.setItem(
+                BLOCKED_MESSAGES_KEY,
+                JSON.stringify(Array.from(next)),
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }
+          return next;
+        });
+      }
+
+      if (userUidRef.current) {
+        void saveSafetyReportToCloud(userUidRef.current, reportRecord).catch((err) => {
+          reportCosmicError(err, 'save_safety_report');
+        });
+      }
+
+      const base = resolveHttpBaseUrl(backendUrlRef.current);
+      try {
+        const idToken = await getCurrentUserIdToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        await fetch(`${base}/api/safety/report`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            messageId: reportRecord.messageId,
+            reason: reportRecord.reason,
+            actionTaken: reportRecord.actionTaken,
+            mode: reportRecord.mode,
+          }),
+        });
+      } catch {
+        // local record already saved safely
+      }
+
+      trackCosmicEvent('cosmic_safety_report', {
+        actionTaken,
+        mode: entry.mode,
+      });
+      addLog(
+        'info',
+        'gemini',
+        `Safety feedback recorded (${actionTaken}): ${reason}`,
+      );
+    },
+    [addLog],
+  );
 
   const updateFeatures = useCallback(
     (patch: Partial<CosmicFeaturesConfig>) => {
@@ -2160,9 +2495,12 @@ export function useCosmicLive() {
     async (query: string, category = 'general'): Promise<LiveKnowledgeSearchResult> => {
       const base = resolveHttpBaseUrl(backendUrlRef.current);
       try {
+        const idToken = await getCurrentUserIdToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
         const res = await fetch(`${base}/api/knowledge/search`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ query, category }),
         });
         const { parsed, errorMessage: parseErr } =
@@ -2609,6 +2947,62 @@ export function useCosmicLive() {
     }
   }, []);
 
+  const signInWithGoogle = useCallback(async () => {
+    const { profile } = await signInWithGoogleAccount(badmash15PlusAcknowledgedRef.current);
+    setUserProfile(profile);
+    trackCosmicEvent('cosmic_login', { provider: 'google' });
+  }, []);
+
+  const startPhoneOtp = useCallback(
+    async (phoneNumber: string, recaptchaContainerId: string): Promise<ConfirmationResult> => {
+      const { confirmation } = await startPhoneOtpVerification(
+        phoneNumber,
+        recaptchaContainerId,
+      );
+      return confirmation;
+    },
+    [],
+  );
+
+  const confirmPhoneOtp = useCallback(
+    async (confirmation: ConfirmationResult, otpCode: string) => {
+      const { profile } = await confirmPhoneOtpCode(
+        confirmation,
+        otpCode,
+        badmash15PlusAcknowledgedRef.current,
+      );
+      setUserProfile(profile);
+      trackCosmicEvent('cosmic_login', { provider: 'phone' });
+    },
+    [],
+  );
+
+  const signOutAccount = useCallback(async () => {
+    await signOutFirebaseUser();
+    userUidRef.current = null;
+    setUserProfile(null);
+  }, []);
+
+  const deleteAccountAndData = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const result = await deleteAllUserDataAndAccount();
+    unifiedConversationsRef.current = [];
+    setUnifiedConversations([]);
+    activeSessionIdRef.current = null;
+    setActiveConversationId(null);
+    transcriptsRef.current = [];
+    setTranscripts([]);
+    setBlockedMessageIds(new Set());
+    badmash15PlusAcknowledgedRef.current = false;
+    setBadmash15PlusAcknowledged(false);
+    setMode('normal');
+    if (result.ok) {
+      userUidRef.current = null;
+      setUserProfile(null);
+    }
+    trackCosmicEvent('cosmic_account_data_deleted', { ok: result.ok });
+    return { ok: result.ok, message: result.message };
+  }, []);
+
   return {
     mode,
     cosmicState,
@@ -2641,10 +3035,28 @@ export function useCosmicLive() {
     sessionDurationState,
     bridgeRuntime: bridgeEnv.current,
     audioLevelRef,
+    userProfile,
+    authLoading,
+    syncingCloud,
+    badmash15PlusAcknowledged,
+    pendingBadmashDisclaimerOpen,
+    blockedMessageIds,
+    pendingPermissionDisclosure,
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,
     toggleBadmashMode,
+    confirmBadmash15Plus,
+    cancelBadmash15Plus,
+    reportOrBlockMessage,
+    requestPermissionWithDisclosure,
+    confirmPermissionDisclosure,
+    dismissPermissionDisclosure,
+    signInWithGoogle,
+    startPhoneOtp,
+    confirmPhoneOtp,
+    signOutAccount,
+    deleteAccountAndData,
     updateFeatures,
     runLiveKnowledgeSearch,
     clearLiveKnowledge: () => setLiveKnowledge(null),

@@ -1,0 +1,543 @@
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  deleteUser,
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+  signInWithPopup,
+  signOut,
+  type Auth,
+  type ConfirmationResult,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Firestore,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import type {
+  ConversationEntity,
+  CosmicUserProfile,
+  MessageEntity,
+  SafetyReportRecord,
+} from '../types/cosmic.ts';
+import {
+  clearAllUnifiedConversations,
+  sortConversationsNewestFirst,
+} from '../utils/chatHistoryDb.ts';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const firebaseAuth: Auth = getAuth(app);
+export const firestoreDb: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const firebaseAppInstance: FirebaseApp = app;
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: firebaseAuth.currentUser?.uid,
+      email: firebaseAuth.currentUser?.email,
+      emailVerified: firebaseAuth.currentUser?.emailVerified,
+      isAnonymous: firebaseAuth.currentUser?.isAnonymous,
+      tenantId: firebaseAuth.currentUser?.tenantId,
+      providerInfo:
+        firebaseAuth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testFirestoreConnectionOnBoot(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+void testFirestoreConnectionOnBoot();
+
+function detectProvider(user: User): 'google' | 'phone' | 'unknown' {
+  const ids = user.providerData.map((p) => p.providerId);
+  if (ids.includes('google.com')) return 'google';
+  if (ids.includes('phone') || user.phoneNumber) return 'phone';
+  return 'unknown';
+}
+
+function safeFirestoreId(raw: string, prefix = 'id'): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return cleaned || `${prefix}_${Date.now()}`;
+}
+
+export async function getCurrentUserIdToken(): Promise<string | null> {
+  const user = firebaseAuth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeAuthState(
+  cb: (user: User | null) => void,
+): () => void {
+  return onAuthStateChanged(firebaseAuth, cb);
+}
+
+export async function ensureUserProfile(
+  user: User,
+  ageAcknowledged15Plus = false,
+): Promise<CosmicUserProfile> {
+  const userPath = `users/${user.uid}`;
+  const ref = doc(firestoreDb, 'users', user.uid);
+
+  const displayName = (
+    user.displayName ||
+    user.email?.split('@')[0] ||
+    user.phoneNumber ||
+    'Cosmic User'
+  )
+    .trim()
+    .slice(0, 120);
+  const provider = detectProvider(user);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const payload: Record<string, unknown> = {
+        uid: user.uid,
+        displayName,
+        provider,
+        subscriptionTier: 'free',
+        ageAcknowledged15Plus,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (user.email) payload.email = user.email.slice(0, 160);
+      if (user.phoneNumber) payload.phoneNumber = user.phoneNumber.slice(0, 32);
+      if (user.photoURL) payload.photoURL = user.photoURL.slice(0, 512);
+
+      await setDoc(ref, payload);
+      return {
+        uid: user.uid,
+        displayName,
+        email: user.email,
+        phoneNumber: user.phoneNumber,
+        photoURL: user.photoURL,
+        provider,
+        subscriptionTier: 'free',
+        ageAcknowledged15Plus,
+      };
+    }
+
+    const data = snap.data() as Partial<CosmicUserProfile>;
+    const mergedAck = Boolean(data.ageAcknowledged15Plus || ageAcknowledged15Plus);
+    const patch: Record<string, unknown> = {
+      displayName,
+      ageAcknowledged15Plus: mergedAck,
+      updatedAt: serverTimestamp(),
+    };
+    if (user.email) patch.email = user.email.slice(0, 160);
+    if (user.phoneNumber) patch.phoneNumber = user.phoneNumber.slice(0, 32);
+    if (user.photoURL) patch.photoURL = user.photoURL.slice(0, 512);
+
+    await updateDoc(ref, patch);
+
+    return {
+      uid: user.uid,
+      displayName,
+      email: (data.email as string | undefined) ?? user.email,
+      phoneNumber: (data.phoneNumber as string | undefined) ?? user.phoneNumber,
+      photoURL: (data.photoURL as string | undefined) ?? user.photoURL,
+      provider: (data.provider as CosmicUserProfile['provider']) ?? provider,
+      subscriptionTier: data.subscriptionTier === 'pro' ? 'pro' : 'free',
+      ageAcknowledged15Plus: mergedAck,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, userPath);
+  }
+}
+
+export async function signInWithGoogleAccount(
+  ageAcknowledged15Plus = false,
+): Promise<{ user: User; profile: CosmicUserProfile }> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(firebaseAuth, provider);
+  const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
+  return { user: cred.user, profile };
+}
+
+export async function startPhoneOtpVerification(
+  rawPhoneNumber: string,
+  recaptchaContainerId: string,
+): Promise<{ confirmation: ConfirmationResult; verifier: RecaptchaVerifier }> {
+  const cleaned = rawPhoneNumber.trim().replace(/[\s\-().]/g, '');
+  if (!/^\+[0-9]{8,15}$/.test(cleaned)) {
+    throw new Error('Enter phone number with country code, e.g. +919876543210.');
+  }
+  const verifier = new RecaptchaVerifier(firebaseAuth, recaptchaContainerId, {
+    size: 'invisible',
+  });
+  try {
+    const confirmation = await signInWithPhoneNumber(firebaseAuth, cleaned, verifier);
+    return { confirmation, verifier };
+  } catch (err) {
+    verifier.clear();
+    throw err;
+  }
+}
+
+export async function confirmPhoneOtpCode(
+  confirmation: ConfirmationResult,
+  otpCode: string,
+  ageAcknowledged15Plus = false,
+): Promise<{ user: User; profile: CosmicUserProfile }> {
+  const code = otpCode.trim();
+  if (!/^[0-9]{4,8}$/.test(code)) {
+    throw new Error('Enter the 6-digit verification code sent via SMS.');
+  }
+  const cred = await confirmation.confirm(code);
+  const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
+  return { user: cred.user, profile };
+}
+
+export async function signOutFirebaseUser(): Promise<void> {
+  await signOut(firebaseAuth);
+}
+
+export async function syncConversationToCloud(
+  userId: string,
+  conversation: ConversationEntity,
+): Promise<void> {
+  const convId = safeFirestoreId(conversation.conversationId, 'conv');
+  const convPath = `users/${userId}/conversations/${convId}`;
+  const convRef = doc(firestoreDb, 'users', userId, 'conversations', convId);
+
+  try {
+    const existingSnap = await getDoc(convRef);
+    const batch = writeBatch(firestoreDb);
+
+    if (!existingSnap.exists()) {
+      batch.set(convRef, {
+        conversationId: convId,
+        userId,
+        title: (conversation.title || 'Cosmic Conversation').slice(0, 120),
+        activeMode: conversation.activeMode,
+        conversationType: conversation.conversationType,
+        messageCount: conversation.messages.length,
+        clientCreatedAt: Math.max(1, Math.floor(conversation.createdAt)),
+        clientUpdatedAt: Math.max(
+          Math.max(1, Math.floor(conversation.createdAt)),
+          Math.floor(conversation.updatedAt),
+        ),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(convRef, {
+        title: (conversation.title || 'Cosmic Conversation').slice(0, 120),
+        activeMode: conversation.activeMode,
+        conversationType: conversation.conversationType,
+        messageCount: conversation.messages.length,
+        clientUpdatedAt: Math.max(
+          Math.max(1, Math.floor(conversation.createdAt)),
+          Math.floor(conversation.updatedAt),
+        ),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Write latest tail messages cleanly within batch limit
+    for (const msg of conversation.messages.slice(-40)) {
+      const msgId = safeFirestoreId(msg.messageId, 'msg');
+      const msgRef = doc(
+        firestoreDb,
+        'users',
+        userId,
+        'conversations',
+        convId,
+        'messages',
+        msgId,
+      );
+      batch.set(
+        msgRef,
+        {
+          messageId: msgId,
+          conversationId: convId,
+          userId,
+          messageText: msg.messageText.slice(0, 8000),
+          sender: msg.sender,
+          messageType: msg.messageType,
+          activeMode: msg.activeMode,
+          timestamp: Math.max(1, Math.floor(msg.timestamp)),
+          messageOrder: Math.max(0, Math.floor(msg.messageOrder)),
+          createdAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, convPath);
+  }
+}
+
+export async function fetchConversationsFromCloud(
+  userId: string,
+): Promise<ConversationEntity[]> {
+  const convColPath = `users/${userId}/conversations`;
+  try {
+    const convQuery = query(
+      collection(firestoreDb, 'users', userId, 'conversations'),
+      where('userId', '==', userId),
+      orderBy('clientUpdatedAt', 'desc'),
+    );
+    const convSnaps = await getDocs(convQuery);
+    const list: ConversationEntity[] = [];
+
+    for (const cDoc of convSnaps.docs.slice(0, 25)) {
+      const cData = cDoc.data();
+      const convId = String(cData.conversationId || cDoc.id);
+      const msgsQuery = query(
+        collection(firestoreDb, 'users', userId, 'conversations', convId, 'messages'),
+        where('userId', '==', userId),
+        orderBy('messageOrder', 'asc'),
+      );
+      const msgSnaps = await getDocs(msgsQuery);
+      const messages: MessageEntity[] = msgSnaps.docs.map((mDoc, idx) => {
+        const m = mDoc.data();
+        return {
+          messageId: String(m.messageId || mDoc.id),
+          conversationId: convId,
+          messageText: String(m.messageText || ''),
+          sender: m.sender === 'user' ? 'user' : 'cosmic',
+          messageType:
+            m.messageType === 'TEXT' || m.messageType === 'VOICE'
+              ? m.messageType
+              : 'AI_RESPONSE',
+          activeMode: m.activeMode === 'badmash' ? 'badmash' : 'normal',
+          timestamp: typeof m.timestamp === 'number' ? m.timestamp : Date.now(),
+          messageOrder: typeof m.messageOrder === 'number' ? m.messageOrder : idx,
+        };
+      });
+
+      if (messages.length > 0) {
+        list.push({
+          conversationId: convId,
+          title: String(cData.title || 'Cosmic Conversation'),
+          createdAt: typeof cData.clientCreatedAt === 'number' ? cData.clientCreatedAt : messages[0].timestamp,
+          updatedAt:
+            typeof cData.clientUpdatedAt === 'number'
+              ? cData.clientUpdatedAt
+              : messages[messages.length - 1].timestamp,
+          activeMode: cData.activeMode === 'badmash' ? 'badmash' : 'normal',
+          conversationType:
+            cData.conversationType === 'VOICE' || cData.conversationType === 'MIXED'
+              ? cData.conversationType
+              : 'TEXT',
+          messages,
+        });
+      }
+    }
+
+    return sortConversationsNewestFirst(list);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, convColPath);
+  }
+}
+
+export async function deleteConversationFromCloud(
+  userId: string,
+  conversationId: string,
+): Promise<void> {
+  const convId = safeFirestoreId(conversationId, 'conv');
+  const convPath = `users/${userId}/conversations/${convId}`;
+  try {
+    const msgsQuery = query(
+      collection(firestoreDb, 'users', userId, 'conversations', convId, 'messages'),
+      where('userId', '==', userId),
+    );
+    const msgSnaps = await getDocs(msgsQuery);
+    const batch = writeBatch(firestoreDb);
+    for (const m of msgSnaps.docs) {
+      batch.delete(m.ref);
+    }
+    batch.delete(doc(firestoreDb, 'users', userId, 'conversations', convId));
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, convPath);
+  }
+}
+
+export async function saveSafetyReportToCloud(
+  userId: string,
+  report: SafetyReportRecord,
+): Promise<void> {
+  const reportId = safeFirestoreId(report.reportId, 'rep');
+  const path = `users/${userId}/safetyReports/${reportId}`;
+  try {
+    await setDoc(doc(firestoreDb, 'users', userId, 'safetyReports', reportId), {
+      reportId,
+      userId,
+      messageId: safeFirestoreId(report.messageId, 'msg'),
+      conversationId: safeFirestoreId(report.conversationId || 'active', 'conv'),
+      messageExcerpt: report.messageExcerpt.slice(0, 500) || '[empty]',
+      mode: report.mode,
+      reason: report.reason.slice(0, 120),
+      actionTaken: report.actionTaken,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteAllUserDataAndAccount(): Promise<{
+  ok: boolean;
+  requiresRecentLogin?: boolean;
+  message: string;
+}> {
+  const user = firebaseAuth.currentUser;
+
+  // 1. Always wipe all local device storage & IndexedDB cleanly
+  await clearAllUnifiedConversations();
+  if (typeof window !== 'undefined') {
+    try {
+      const keysToClear = [
+        'cosmic_session_duration_v1',
+        'cosmic_features_config',
+        'cosmic_badmash_15plus_ack',
+        'cosmic_blocked_messages_v1',
+        'cosmic_safety_reports_v1',
+        'cosmic_perm_disclosure_mic_v1',
+        'cosmic_perm_disclosure_contacts_v1',
+      ];
+      for (const k of keysToClear) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  if (!user) {
+    return {
+      ok: true,
+      message: 'All local chat history and preferences have been permanently cleared.',
+    };
+  }
+
+  const uid = user.uid;
+
+  // 2. Delete cloud safety reports
+  try {
+    const repQuery = query(
+      collection(firestoreDb, 'users', uid, 'safetyReports'),
+      where('userId', '==', uid),
+    );
+    const repSnaps = await getDocs(repQuery);
+    for (const r of repSnaps.docs) {
+      await deleteDoc(r.ref);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/safetyReports`);
+  }
+
+  // 3. Delete all cloud conversations & subcollection messages
+  try {
+    const convQuery = query(
+      collection(firestoreDb, 'users', uid, 'conversations'),
+      where('userId', '==', uid),
+    );
+    const convSnaps = await getDocs(convQuery);
+    for (const c of convSnaps.docs) {
+      await deleteConversationFromCloud(uid, c.id);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/conversations`);
+  }
+
+  // 4. Delete user profile document
+  try {
+    await deleteDoc(doc(firestoreDb, 'users', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  }
+
+  // 5. Delete Firebase Auth account
+  try {
+    await deleteUser(user);
+    return {
+      ok: true,
+      message: 'Your COSMIC AI account and all local & cloud data have been permanently deleted.',
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/requires-recent-login') {
+      return {
+        ok: false,
+        requiresRecentLogin: true,
+        message:
+          'Cloud and local data were cleared. Please sign out and sign back in once, then tap Delete Account to finalize Auth removal.',
+      };
+    }
+    throw err;
+  }
+}

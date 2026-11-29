@@ -20,8 +20,6 @@ export interface CosmicFeaturesConfig {
   rapBattle: boolean;
   rapBattleStyle: RapBattleStyle;
   roastBattle: boolean;
-  darkComedy: boolean;
-  doubleMeaning: boolean;
   memeCommentary: boolean;
   motivationalTapori: boolean;
   newsCommentary: boolean;
@@ -34,14 +32,40 @@ export const DEFAULT_COSMIC_FEATURES: CosmicFeaturesConfig = {
   rapBattle: true,
   rapBattleStyle: 'tapori',
   roastBattle: true,
-  darkComedy: true,
-  doubleMeaning: true,
   memeCommentary: true,
   motivationalTapori: true,
   newsCommentary: true,
   customSlang: true,
   speechRate: 1.0,
 };
+
+export type SafetyReportReason =
+  | 'Offensive or inappropriate'
+  | 'Inaccurate information'
+  | 'Spam or repetitive'
+  | 'Other safety concern';
+
+export interface SafetyReportRecord {
+  reportId: string;
+  messageId: string;
+  conversationId: string;
+  messageExcerpt: string;
+  mode: CosmicMode;
+  reason: string;
+  actionTaken: 'report' | 'block';
+  timestamp: number;
+}
+
+export interface CosmicUserProfile {
+  uid: string;
+  displayName: string;
+  email: string | null;
+  phoneNumber: string | null;
+  photoURL: string | null;
+  provider: 'google' | 'phone' | 'unknown';
+  subscriptionTier: 'free' | 'pro';
+  ageAcknowledged15Plus: boolean;
+}
 
 export type SafeActionName =
   | 'openWhatsApp'

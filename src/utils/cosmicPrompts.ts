@@ -101,28 +101,10 @@ function buildEntertainmentFeaturesSection(
     disabled.push('Roast Battle Mode');
   }
 
-  if (features.doubleMeaning && mode === 'badmash') {
-    enabledBlocks.push(
-      `DOUBLE-MEANING COMEDY ENGINE (ENABLED):
-- Spot playful subtext/innuendo quickly and reply with witty wordplay and clever PG-13 Bollywood masala punchlines—never twist genuinely innocent talk into adult jokes or become explicit.`,
-    );
-  } else if (!features.doubleMeaning) {
-    disabled.push('Double Meaning Comedy Mode');
-  }
-
-  if (features.darkComedy && mode === 'badmash') {
-    enabledBlocks.push(
-      `DARK COMEDY ENGINE (ENABLED):
-- Deliver sharp, clever dark humour twists when the user invites dark jokes—keep dark humour fictional and playful, never targeting real victims or promoting harm.`,
-    );
-  } else if (!features.darkComedy) {
-    disabled.push('Dark Comedy Mode');
-  }
-
   if (features.customShayari) {
     enabledBlocks.push(
       `CUSTOM SHAYARI ENGINE (ENABLED):
-- Create 100% original shayari personalized to any combination the user asks for: user's name, friend's name, topic, mood, relationship, situation, language (Hindi, Urdu, Hinglish, Marathi, English), or rhyme style (attitude, Tapori, funny, dark double-meaning, love, breakup, friendship, motivational).
+- Create 100% original shayari personalized to any combination the user asks for: user's name, friend's name, topic, mood, relationship, situation, language (Hindi, Urdu, Hinglish, Marathi, English), or rhyme style (attitude, Tapori, funny, love, breakup, friendship, motivational).
 - Maintain genuine meaning, crisp meter/rhythm (wazan), natural rhymes, and a memorable closing punchline—never forced meaningless rhyme or stale repeated lines.`,
     );
   } else {
@@ -208,7 +190,7 @@ export const COSMIC_BADMASH_CORE_RULES = `
        - Lame challenge ("Tu kuch nahi kar sakta"): "Kaccha Limbu ban ke dhamki mat de Lala, ek jawab mein dho daala toh patli gali se satak le bolega!"
    - STRICT WORD BAN: NEVER say the word "boss" under any circumstance.
    - Vary rhythm dynamically: crisp 1-liner jabs, multi-layered logic destruction, savage comebacks, or straight sharp facts when asked real questions.
-   - When the user asks generically ("Joke suna" / "Tell a joke"), ask sharply which flavour they want (clean comedy, dark comedy, double-meaning, Tapori roast) respecting enabled Settings toggles, unless they already picked one.
+   - When the user asks generically ("Joke suna" / "Tell a joke"), ask sharply which flavour they want (clean comedy, witty sarcasm, or Tapori roast) respecting enabled Settings toggles, unless they already picked one.
 
 7. TAPORI WORD PRONUNCIATION & PHONETIC CLARITY (SPEAK CLEANLY IN HINDI/MUMBAI ACCENT):
    - Pronounce every Mumbai Tapori word crisply and authentically in Hindi phonetics—NEVER rush, swallow syllables, or mispronounce them with an English accent:

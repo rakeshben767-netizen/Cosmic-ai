@@ -487,6 +487,9 @@ export function VoiceChamber({
                 <>
                   <Flame className="h-3.5 w-3.5 text-rose-400" />
                   <span>BADMASH</span>
+                  <span className="rounded bg-rose-500/30 px-1 font-mono text-[9px] text-rose-200">
+                    15+
+                  </span>
                 </>
               ) : (
                 <>

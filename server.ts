@@ -1,9 +1,12 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import {
   GoogleGenAI,
   Modality,
@@ -43,6 +46,7 @@ import {
   MAX_MEMORY_TEXT_CHARS,
   sanitizeConversationMemoryPayload,
 } from './src/utils/conversationHistory.ts';
+import { SlidingWindowRateLimiter } from './src/utils/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -350,6 +354,45 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  const apiRateLimiter = new SlidingWindowRateLimiter();
+  let firebaseAdminEnabled = false;
+  try {
+    const fbCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(fbCfgPath)) {
+      const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8')) as { projectId?: string };
+      if (fbCfg.projectId && getAdminApps().length === 0) {
+        initializeAdminApp({ projectId: fbCfg.projectId });
+      }
+      firebaseAdminEnabled = Boolean(fbCfg.projectId);
+    }
+  } catch (err) {
+    console.warn('[COSMIC AI] Optional Firebase Admin init skipped:', err instanceof Error ? err.message : String(err));
+  }
+
+  const getClientIp = (req: express.Request | http.IncomingMessage): string =>
+    (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.socket.remoteAddress ||
+    'unknown';
+
+  const resolveRequestIdentity = async (
+    req: express.Request,
+  ): Promise<{ uid: string | null; key: string; ip: string }> => {
+    const ip = getClientIp(req);
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (bearer && firebaseAdminEnabled) {
+      try {
+        const decoded = await getAdminAuth().verifyIdToken(bearer);
+        if (decoded?.uid) {
+          return { uid: decoded.uid, key: `uid:${decoded.uid}`, ip };
+        }
+      } catch {
+        // Invalid/expired token falls back cleanly to IP-level rate limit
+      }
+    }
+    return { uid: null, key: `ip:${ip}`, ip };
+  };
+
   app.get('/api/health', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
@@ -363,6 +406,7 @@ async function startServer() {
         liveKnowledge: true,
         sessionResumption: true,
         contextCompression: true,
+        rateLimiting: true,
       },
     });
   });
@@ -370,7 +414,7 @@ async function startServer() {
   app.options('/api/knowledge/search', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.status(204).end();
   });
 
@@ -381,12 +425,9 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
 
-    const clientIp =
-      (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      'unknown';
+    const identity = await resolveRequestIdentity(req);
 
-    if (!checkKnowledgeRateLimit(clientIp)) {
+    if (!checkKnowledgeRateLimit(identity.key)) {
       res.status(429).json({
         ok: false,
         offline: false,
@@ -429,16 +470,30 @@ async function startServer() {
     void handleKnowledgeSearch(req, res);
   });
 
-  app.options(['/api/chat', '/api/tts'], (_req, res) => {
+  app.options(['/api/chat', '/api/tts', '/api/safety/report'], (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.status(204).end();
   });
 
   app.post('/api/chat', async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    const chatLimit = apiRateLimiter.checkAndConsume(`chat:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: identity.uid ? 30 : 18,
+    });
+    if (!chatLimit.allowed) {
+      res.setHeader('Retry-After', String(chatLimit.retryAfterSec));
+      res.status(429).json({
+        ok: false,
+        error: `Too many requests. Please wait ${chatLimit.retryAfterSec}s before messaging Cosmic AI again.`,
+      });
+      return;
+    }
 
     const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     if (!rawMessage) {
@@ -617,6 +672,20 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
 
+    const identity = await resolveRequestIdentity(req);
+    const ttsLimit = apiRateLimiter.checkAndConsume(`tts:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: identity.uid ? 40 : 24,
+    });
+    if (!ttsLimit.allowed) {
+      res.setHeader('Retry-After', String(ttsLimit.retryAfterSec));
+      res.status(429).json({
+        ok: false,
+        error: `Voice synthesis rate limit reached. Try again in ${ttsLimit.retryAfterSec}s.`,
+      });
+      return;
+    }
+
     const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (!rawText) {
       res.status(400).json({ ok: false, error: 'Text is required for TTS.' });
@@ -765,10 +834,43 @@ async function startServer() {
     });
   });
 
+  app.post('/api/safety/report', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    const repLimit = apiRateLimiter.checkAndConsume(`safety:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: 20,
+    });
+    if (!repLimit.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many safety reports submitted. Please wait.' });
+      return;
+    }
+
+    const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId.trim().slice(0, 128) : '';
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 120) : '';
+    const actionTaken = req.body?.actionTaken === 'block' ? 'block' : 'report';
+    if (!messageId || !reason) {
+      res.status(400).json({ ok: false, error: 'Report messageId and reason are required.' });
+      return;
+    }
+    console.info(
+      `[COSMIC Safety] action=${actionTaken} mode=${req.body?.mode === 'badmash' ? 'badmash' : 'normal'} reason="${reason}" user=${identity.uid ? 'signed_in' : 'anon'}`,
+    );
+    res.json({ ok: true, receivedAt: new Date().toISOString() });
+  });
+
   app.get(['/privacy-policy', '/privacy-policy.html'], (_req, res) => {
     const prodFile = path.resolve(__dirname, 'dist', 'privacy-policy.html');
     const publicFile = path.resolve(__dirname, 'public', 'privacy-policy.html');
     res.sendFile(process.env.NODE_ENV === 'production' ? prodFile : publicFile);
+  });
+
+  app.get('/app-ads.txt', (_req, res) => {
+    const prodFile = path.resolve(__dirname, 'dist', 'app-ads.txt');
+    const publicFile = path.resolve(__dirname, 'public', 'app-ads.txt');
+    res.type('text/plain').sendFile(process.env.NODE_ENV === 'production' ? prodFile : publicFile);
   });
 
   app.use('/api', (_req, res) => {
@@ -835,10 +937,21 @@ async function startServer() {
   });
 
   wss.on('connection', (clientWs, req) => {
-    const clientIp =
-      (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      'ws-client';
+    const clientIp = getClientIp(req);
+    const wsConnectLimit = apiRateLimiter.checkAndConsume(`ws_conn:ip:${clientIp}`, {
+      windowMs: 60_000,
+      maxRequests: 20,
+    });
+    if (!wsConnectLimit.allowed) {
+      sendJson(clientWs, {
+        type: 'error',
+        code: 'API_QUOTA_OR_RATE_LIMIT',
+        retryable: true,
+        message: 'Too many live voice connection attempts. Please wait a moment.',
+      });
+      clientWs.close(4029, 'Rate limit exceeded');
+      return;
+    }
 
     let activeSession: LiveSession | null = null;
     let activeMode: CosmicMode = 'normal';

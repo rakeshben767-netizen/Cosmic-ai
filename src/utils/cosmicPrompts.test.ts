@@ -21,7 +21,6 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /weather/i);
     assert.match(badmashPrompt, /MUMBAI TAPORI & MARATHI SEMANTIC KNOWLEDGE BASE/i);
     assert.match(badmashPrompt, /ROAST BATTLE ENGINE/i);
-    assert.match(badmashPrompt, /DOUBLE-MEANING COMEDY ENGINE/i);
     assert.match(badmashPrompt, /CUSTOM SHAYARI ENGINE/i);
     assert.match(badmashPrompt, /VOICE-FIRST RAP BATTLE ENGINE/i);
     assert.match(badmashPrompt, /NON-REPETITION & CONVERSATION INTELLIGENCE/i);
@@ -30,6 +29,7 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /Hari Patti/i);
     assert.match(badmashPrompt, /Lai bhaari!/i);
     assert.match(badmashPrompt, /Dokyala taap/i);
+    assert.doesNotMatch(badmashPrompt, /dark comedy|double meaning|double-meaning|18\+/i);
     assert.doesNotMatch(badmashPrompt, /1147/);
     assert.match(badmashPrompt, /Cosmic/);
   });
@@ -37,18 +37,16 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
   it('respects feature toggles so disabled entertainment modes are withheld', () => {
     const constrainedPrompt = buildCosmicSystemInstruction('badmash', {
       features: {
-        darkComedy: false,
-        doubleMeaning: false,
+        roastBattle: false,
         rapBattle: false,
         customShayari: true,
         rapBattleStyle: 'attitude',
       },
     });
     assert.match(constrainedPrompt, /CUSTOM SHAYARI ENGINE \(ENABLED\)/i);
-    assert.doesNotMatch(constrainedPrompt, /DARK COMEDY ENGINE \(ENABLED\)/i);
-    assert.doesNotMatch(constrainedPrompt, /DOUBLE-MEANING COMEDY ENGINE \(ENABLED\)/i);
+    assert.doesNotMatch(constrainedPrompt, /ROAST BATTLE ENGINE \(EXTREME/i);
     assert.doesNotMatch(constrainedPrompt, /VOICE-FIRST RAP BATTLE ENGINE \(ENABLED/i);
-    assert.match(constrainedPrompt, /DISABLED FEATURES.*Dark Comedy Mode/i);
+    assert.match(constrainedPrompt, /DISABLED FEATURES.*Roast Battle Mode/i);
     assert.match(constrainedPrompt, /Rap Battle Mode/i);
   });
 

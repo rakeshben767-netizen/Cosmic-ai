@@ -16,7 +16,7 @@
         line-height: 1.65;
       }
       main {
-        max-width: 720px;
+        max-width: 760px;
         margin: 0 auto;
         padding: 36px 20px 64px;
       }
@@ -26,14 +26,18 @@
         margin-bottom: 6px;
       }
       h2 {
-        font-size: 1.1rem;
+        font-size: 1.08rem;
         color: #7dd3fc;
-        margin-top: 26px;
+        margin-top: 22px;
         margin-bottom: 8px;
       }
-      p {
+      p, li {
         color: #cbd5e1;
-        font-size: 0.96rem;
+        font-size: 0.95rem;
+      }
+      ul {
+        padding-left: 20px;
+        margin: 8px 0;
       }
       .meta {
         color: #94a3b8;
@@ -56,31 +60,80 @@
     <main>
       <h1>Privacy Policy for COSMIC AI</h1>
       <p class="meta">
-        Package ID: <strong>com.cosmicai.app</strong> · Effective Date: November 24, 2026
+        Package ID: <strong>com.cosmicai.app</strong> · Effective Date: November 29, 2026
       </p>
 
       <div class="card">
-        <h2>1. Entertainment Purpose Only</h2>
+        <h2>1. AI Voice &amp; Text Processing</h2>
         <p>
-          COSMIC AI is built solely for entertainment purposes as a fun, interactive 3D AI voice
-          companion. All spoken responses, jokes, and Badmash comedy banter are fictional and meant
-          only for entertainment. COSMIC AI is completely ad-free.
+          COSMIC AI processes the text prompts and live microphone audio you actively send during
+          a chat or voice session over encrypted HTTPS/WSS connections to our backend and Gemini AI
+          services strictly to generate your conversational replies and optional live web search
+          summaries. Audio is streamed only while voice mode or voice typing is active.
         </p>
       </div>
 
       <div class="card">
-        <h2>2. Age Requirement</h2>
+        <h2>2. Account, Cloud History Sync &amp; Diagnostics</h2>
+        <ul>
+          <li>
+            <strong>Authentication:</strong> Optional Google Sign-In or Phone Number login via
+            Firebase Authentication keeps your conversation history and plan status synced across
+            sessions.
+          </li>
+          <li>
+            <strong>Local &amp; Cloud Storage:</strong> Chats are stored locally on your device
+            (IndexedDB/localStorage) and, when signed in, synced privately to your Firebase
+            Firestore user record.
+          </li>
+          <li>
+            <strong>Stability &amp; Analytics:</strong> Firebase Analytics and crash/error diagnostics
+            help keep crashes and ANRs low without reading private message contents.
+          </li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>3. Advertising &amp; Device Identifiers</h2>
         <p>
-          COSMIC AI is intended for users aged 13 years and older and is not directed toward
-          children under 13. Badmash Comedy Mode is designed for mature teens and adults (18+
-          recommended for roast-style comedy).
+          COSMIC AI uses <strong>Unity Ads</strong> to display rewarded video ads in production
+          mode. Unity Ads may collect your Android Advertising ID (<code>AD_ID</code>), coarse device
+          metadata, and ad-interaction events for ad delivery, frequency capping, and fraud
+          prevention.
         </p>
       </div>
 
       <div class="card">
-        <h2>3. Contact (Gmail)</h2>
+        <h2>4. Device Permissions (Microphone &amp; Contacts)</h2>
+        <ul>
+          <li>
+            <strong>Microphone (<code>RECORD_AUDIO</code>):</strong> Used only during live Cosmic
+            Ball voice sessions or voice dictation. You can decline mic access and continue using
+            text chat smoothly.
+          </li>
+          <li>
+            <strong>Contacts (<code>READ_CONTACTS</code>):</strong> Queried strictly on-device when
+            you ask COSMIC AI to look up a contact for WhatsApp drafts or opening the Phone dialer
+            (<code>ACTION_DIAL</code>). Contacts are never uploaded in bulk.
+          </li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>5. Age Rating (15+ for Badmash Mode) &amp; Entertainment Notice</h2>
         <p>
-          For any inquiries or support, please email us at
+          COSMIC AI is intended for users aged 13 years and older. <strong>Badmash Mode</strong>
+          carries a <strong>15+</strong> guidance tag for playful Tapori-style comedy, witty
+          sarcasm, and lighthearted roast banter for entertainment only. Users can report or block
+          any AI response directly inside the chat thread.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>6. Delete Account &amp; Clear All Data</h2>
+        <p>
+          You can delete your synced account and clear all stored local and cloud chat data anytime
+          from the in-app <strong>Account &amp; Privacy</strong> menu, or by emailing
           <a href="mailto:watchrewards99@gmail.com">watchrewards99@gmail.com</a>.
         </p>
       </div>

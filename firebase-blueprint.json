@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile, 15+ acknowledgement, and subscription state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "phoneNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "phone", "unknown"]
+        },
+        "subscriptionTier": {
+          "type": "string",
+          "enum": ["free", "pro"]
+        },
+        "ageAcknowledged15Plus": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "provider",
+        "subscriptionTier",
+        "ageAcknowledged15Plus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConversationRecord": {
+      "title": "ConversationRecord",
+      "description": "Metadata for a unified text and voice Cosmic AI conversation owned by the user.",
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "activeMode": {
+          "type": "string",
+          "enum": ["normal", "badmash"]
+        },
+        "conversationType": {
+          "type": "string",
+          "enum": ["TEXT", "VOICE", "MIXED"]
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "clientCreatedAt": {
+          "type": "integer"
+        },
+        "clientUpdatedAt": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "conversationId",
+        "userId",
+        "title",
+        "activeMode",
+        "conversationType",
+        "messageCount",
+        "clientCreatedAt",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a user's Cosmic AI conversation.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "messageText": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["user", "cosmic"]
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["TEXT", "VOICE", "AI_RESPONSE"]
+        },
+        "activeMode": {
+          "type": "string",
+          "enum": ["normal", "badmash"]
+        },
+        "timestamp": {
+          "type": "integer"
+        },
+        "messageOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "conversationId",
+        "userId",
+        "messageText",
+        "sender",
+        "messageType",
+        "activeMode",
+        "timestamp",
+        "messageOrder",
+        "createdAt"
+      ]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "User-submitted report or block record for an AI response.",
+      "type": "object",
+      "properties": {
+        "reportId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "messageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "messageExcerpt": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["normal", "badmash"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "actionTaken": {
+          "type": "string",
+          "enum": ["report", "block"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reportId",
+        "userId",
+        "messageId",
+        "conversationId",
+        "messageExcerpt",
+        "mode",
+        "reason",
+        "actionTaken",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile, 15+ disclaimer acknowledgment, and plan state."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/ConversationRecord" },
+      "description": "User's synced text and voice conversations."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a specific user conversation."
+    },
+    "/users/{userId}/safetyReports/{reportId}": {
+      "schema": { "$ref": "#/entities/SafetyReport" },
+      "description": "User's reported or blocked AI message records."
+    }
+  }
+}

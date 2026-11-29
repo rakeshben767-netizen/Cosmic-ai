@@ -85,16 +85,6 @@ const OPTIONAL_FEATURE_ITEMS: Array<{
     description: 'Intelligent context-driven Badmash comebacks & witty roasts.',
   },
   {
-    key: 'darkComedy',
-    label: 'Dark Comedy Mode',
-    description: 'Sharp fictional dark humour twists without real harm.',
-  },
-  {
-    key: 'doubleMeaning',
-    label: 'Double Meaning Comedy Mode',
-    description: 'Cheeky PG-13 Bollywood wordplay when innuendo appears.',
-  },
-  {
     key: 'memeCommentary',
     label: 'Meme Commentary Mode',
     description: 'Indian, Mumbai, gaming & AI meme context and punchlines.',

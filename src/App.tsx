@@ -12,16 +12,22 @@ import {
   ShieldCheck,
   Sparkles,
   SquarePen,
+  UserCheck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { AccountModal } from './components/AccountModal.tsx';
 import { AdminAccessModal } from './components/AdminAccessModal.tsx';
+import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
 import { ChatThread } from './components/ChatThread.tsx';
 import { HistoryModal } from './components/HistoryModal.tsx';
+import { PermissionDisclosureModal } from './components/PermissionDisclosureModal.tsx';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal.tsx';
+import { ReportResponseModal } from './components/ReportResponseModal.tsx';
 import { SettingsFeaturesModal } from './components/SettingsFeaturesModal.tsx';
 import { VoiceChamber } from './components/VoiceChamber.tsx';
 import { useCosmicLive } from './hooks/useCosmicLive.ts';
+import type { TranscriptEntry } from './types/cosmic.ts';
 import { classifyLatency } from './utils/latency.ts';
 import { detectResponseMood, MOOD_VISUAL_PROFILES } from './utils/responseMood.ts';
 
@@ -83,10 +89,27 @@ export default function App() {
     sessionDurationState,
     bridgeRuntime,
     audioLevelRef,
+    userProfile,
+    authLoading,
+    syncingCloud,
+    pendingBadmashDisclaimerOpen,
+    blockedMessageIds,
+    pendingPermissionDisclosure,
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,
     toggleBadmashMode,
+    confirmBadmash15Plus,
+    cancelBadmash15Plus,
+    reportOrBlockMessage,
+    requestPermissionWithDisclosure,
+    confirmPermissionDisclosure,
+    dismissPermissionDisclosure,
+    signInWithGoogle,
+    startPhoneOtp,
+    confirmPhoneOtp,
+    signOutAccount,
+    deleteAccountAndData,
     updateFeatures,
     runLiveKnowledgeSearch,
     clearLiveKnowledge,
@@ -114,6 +137,8 @@ export default function App() {
   const [surfaceView, setSurfaceView] = useState<'chat' | 'voice'>('chat');
   const [resetViewSignal, setResetViewSignal] = useState(0);
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [reportTarget, setReportTarget] = useState<TranscriptEntry | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [adminDrawerRequested, setAdminDrawerRequested] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -219,18 +244,7 @@ export default function App() {
     }
   };
 
-  const handleToggleDictation = () => {
-    setDictationNotice(null);
-    if (isDictating) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setIsDictating(false);
-      return;
-    }
-
+  const startVoiceDictation = () => {
     const win = window as unknown as {
       SpeechRecognition?: SpeechRecognitionCtor;
       webkitSpeechRecognition?: SpeechRecognitionCtor;
@@ -268,6 +282,21 @@ export default function App() {
       setIsDictating(false);
       setDictationNotice('Could not start voice typing. Tap the Voice Wave button instead.');
     }
+  };
+
+  const handleToggleDictation = () => {
+    setDictationNotice(null);
+    if (isDictating) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsDictating(false);
+      return;
+    }
+
+    requestPermissionWithDisclosure('microphone', startVoiceDictation);
   };
 
   const handleOpenVoiceMode = () => {
@@ -427,6 +456,11 @@ export default function App() {
                 >
                   <Flame className="h-3.5 w-3.5 text-rose-400" />
                   <span>Badmash</span>
+                  {isBadmash && (
+                    <span className="rounded bg-rose-500/30 px-1 font-mono text-[9px] text-rose-200">
+                      15+
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -506,6 +540,26 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        setAccountModalOpen(true);
+                        setMoreMenuOpen(false);
+                      }}
+                      data-testid="account-modal-button"
+                      className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <UserCheck className="h-4 w-4 shrink-0 text-sky-400" />
+                        <span className="truncate">
+                          {userProfile ? userProfile.displayName : 'Sign In & Sync'}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {userProfile ? 'Synced' : 'Account'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
                         setPrivacyModalOpen(true);
                         setMoreMenuOpen(false);
                       }}
@@ -513,7 +567,7 @@ export default function App() {
                       className="flex min-h-[40px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
                     >
                       <ShieldCheck className="h-4 w-4 text-sky-400" />
-                      <span>Privacy Policy</span>
+                      <span>Privacy &amp; Data Safety</span>
                     </button>
                   </div>
                 )}
@@ -562,10 +616,12 @@ export default function App() {
             mode={mode}
             isResponding={isChatResponding}
             liveKnowledge={liveKnowledge}
+            blockedMessageIds={blockedMessageIds}
             onClearLiveKnowledge={clearLiveKnowledge}
             onQuickPrompt={(prompt) => void sendTextMessage(prompt)}
             onSpeakMessage={(text, msgMode) => void speakMessageAloud(text, msgMode)}
             onRetryPrompt={(prompt) => void sendTextMessage(prompt)}
+            onReportMessage={(entry) => setReportTarget(entry)}
           />
 
           {/* Bottom Notices + Futuristic Composer Dock */}
@@ -741,7 +797,49 @@ export default function App() {
       />
 
       {/* Privacy Policy Modal */}
-      <PrivacyPolicyModal open={privacyModalOpen} onClose={() => setPrivacyModalOpen(false)} />
+      <PrivacyPolicyModal
+        open={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+        onOpenDeleteAccount={() => setAccountModalOpen(true)}
+      />
+
+      {/* Account, Google/Phone Sign-In & Delete Account / Clear Data Modal */}
+      <AccountModal
+        open={accountModalOpen}
+        userProfile={userProfile}
+        authLoading={authLoading}
+        syncingCloud={syncingCloud}
+        onClose={() => setAccountModalOpen(false)}
+        onGoogleSignIn={signInWithGoogle}
+        onStartPhoneOtp={startPhoneOtp}
+        onConfirmPhoneOtp={confirmPhoneOtp}
+        onSignOut={signOutAccount}
+        onDeleteAccountAndData={deleteAccountAndData}
+      />
+
+      {/* Badmash Mode 15+ Disclaimer Gate */}
+      <BadmashDisclaimerModal
+        open={pendingBadmashDisclaimerOpen}
+        onConfirm={confirmBadmash15Plus}
+        onCancel={cancelBadmash15Plus}
+      />
+
+      {/* Report or Block Unsafe AI Response Modal */}
+      <ReportResponseModal
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmit={(payload) => {
+          void reportOrBlockMessage(payload);
+          setReportTarget(null);
+        }}
+      />
+
+      {/* In-App Permission Disclosure ("Why we need Microphone / Contacts") */}
+      <PermissionDisclosureModal
+        kind={pendingPermissionDisclosure}
+        onAllow={confirmPermissionDisclosure}
+        onDecline={dismissPermissionDisclosure}
+      />
 
       {/* Protected Developer / Admin Interface (7-tap COSMIC AI or Ctrl+Shift+D) */}
       <AdminAccessModal
