@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ConfirmationResult } from 'firebase/auth';
 import {
   CheckCircle2,
@@ -46,6 +46,13 @@ export function AccountModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
+  useEffect(() => {
+    if (userProfile) {
+      setErrorMsg(null);
+      setPendingConfirmation(null);
+    }
+  }, [userProfile]);
+
   if (!open) return null;
 
   const formatAuthError = (err: unknown): string => {
@@ -59,8 +66,20 @@ export function AccountModal({
     if (code === 'auth/popup-closed-by-user') {
       return 'Sign-in window was closed before finishing.';
     }
+    if (code === 'auth/cancelled-popup-request') {
+      return 'Another sign-in window is already open. Finish or close it and try again.';
+    }
     if (code === 'auth/popup-blocked') {
       return 'Sign-in popup was blocked by browser settings. Allow popups for this site and try again.';
+    }
+    if (code === 'auth/web-storage-unsupported') {
+      return 'Browser storage or third-party cookies are blocked for sign-in. Allow site storage or open COSMIC AI in a standalone tab.';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network request failed while reaching Google Sign-In. Check your connection and try again.';
+    }
+    if (code === 'auth/account-exists-with-different-credential') {
+      return 'An account already exists with this email using another sign-in method.';
     }
     if (code === 'auth/invalid-verification-code') {
       return 'Invalid OTP code. Check the SMS code and try again.';
@@ -68,7 +87,11 @@ export function AccountModal({
     if (code === 'auth/too-many-requests') {
       return 'Too many attempts right now. Please wait a moment before trying again.';
     }
-    return err instanceof Error ? err.message : 'Authentication request failed.';
+    const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+    if (rawMsg.includes('INTERNAL ASSERTION FAILED')) {
+      return 'Sign-in window was interrupted. Please try signing in again.';
+    }
+    return rawMsg || 'Authentication request failed.';
   };
 
   const handleGoogleClick = async () => {

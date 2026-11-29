@@ -1,8 +1,13 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   deleteUser,
   getAuth,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
   onAuthStateChanged,
   RecaptchaVerifier,
   signInWithPhoneNumber,
@@ -10,6 +15,7 @@ import {
   signOut,
   type Auth,
   type ConfirmationResult,
+  type PopupRedirectResolver,
   type User,
 } from 'firebase/auth';
 import {
@@ -40,6 +46,7 @@ import {
   clearAllUnifiedConversations,
   sortConversationsNewestFirst,
 } from '../utils/chatHistoryDb.ts';
+import { createResilientPopupResolverClass } from '../utils/firebasePopupGuard.ts';
 
 export enum OperationType {
   CREATE = 'create',
@@ -68,7 +75,27 @@ interface FirestoreErrorInfo {
 }
 
 const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const firebaseAuth: Auth = getAuth(app);
+const ResilientPopupRedirectResolver = createResilientPopupResolverClass(
+  browserPopupRedirectResolver,
+) as unknown as PopupRedirectResolver | null;
+
+function initCosmicAuth(firebaseApp: FirebaseApp): Auth {
+  const resolver = ResilientPopupRedirectResolver ?? browserPopupRedirectResolver;
+  try {
+    return initializeAuth(firebaseApp, {
+      popupRedirectResolver: resolver,
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence,
+      ],
+    });
+  } catch {
+    return getAuth(firebaseApp);
+  }
+}
+
+export const firebaseAuth: Auth = initCosmicAuth(app);
 export const firestoreDb: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const firebaseAppInstance: FirebaseApp = app;
 
@@ -213,14 +240,46 @@ export async function ensureUserProfile(
   }
 }
 
+let googleSignInInFlight: Promise<{ user: User; profile: CosmicUserProfile }> | null = null;
+
 export async function signInWithGoogleAccount(
   ageAcknowledged15Plus = false,
 ): Promise<{ user: User; profile: CosmicUserProfile }> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(firebaseAuth, provider);
-  const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
-  return { user: cred.user, profile };
+  if (googleSignInInFlight) {
+    return googleSignInInFlight;
+  }
+
+  googleSignInInFlight = (async () => {
+    await firebaseAuth.authStateReady();
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const resolver = ResilientPopupRedirectResolver ?? browserPopupRedirectResolver;
+    try {
+      const cred = await signInWithPopup(firebaseAuth, provider, resolver);
+      const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
+      return { user: cred.user, profile };
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await firebaseAuth.authStateReady();
+        if (firebaseAuth.currentUser) {
+          const profile = await ensureUserProfile(
+            firebaseAuth.currentUser,
+            ageAcknowledged15Plus,
+          );
+          return { user: firebaseAuth.currentUser, profile };
+        }
+      }
+      throw err;
+    }
+  })();
+
+  try {
+    return await googleSignInInFlight;
+  } finally {
+    googleSignInInFlight = null;
+  }
 }
 
 let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
