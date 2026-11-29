@@ -201,12 +201,12 @@ describe('chatHistoryDb unified text & voice conversation storage', () => {
     assert.equal(loadUnifiedConversationsSync(storage).length, 0);
   });
 
-  it('persists voice output toggle preference', () => {
+  it('persists voice output toggle preference with default off', () => {
     const storage = createMemoryStorage();
-    assert.equal(loadVoiceOutputPreference(storage), true);
-    saveVoiceOutputPreference(false, storage);
     assert.equal(loadVoiceOutputPreference(storage), false);
     saveVoiceOutputPreference(true, storage);
     assert.equal(loadVoiceOutputPreference(storage), true);
+    saveVoiceOutputPreference(false, storage);
+    assert.equal(loadVoiceOutputPreference(storage), false);
   });
 });

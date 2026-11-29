@@ -47,6 +47,10 @@ import {
   sortConversationsNewestFirst,
 } from '../utils/chatHistoryDb.ts';
 import { createResilientPopupResolverClass } from '../utils/firebasePopupGuard.ts';
+import {
+  buildConversationSyncPayloads,
+  safeFirestoreDocId,
+} from '../utils/firestoreSyncHelpers.ts';
 
 export enum OperationType {
   CREATE = 'create',
@@ -146,8 +150,7 @@ function detectProvider(user: User): 'google' | 'phone' | 'unknown' {
 }
 
 function safeFirestoreId(raw: string, prefix = 'id'): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return cleaned || `${prefix}_${Date.now()}`;
+  return safeFirestoreDocId(raw, prefix);
 }
 
 export async function getCurrentUserIdToken(): Promise<string | null> {
@@ -174,13 +177,11 @@ export async function ensureUserProfile(
   const ref = doc(firestoreDb, 'users', user.uid);
 
   const displayName = (
-    user.displayName ||
-    user.email?.split('@')[0] ||
-    user.phoneNumber ||
+    user.displayName?.trim() ||
+    user.email?.split('@')[0]?.trim() ||
+    user.phoneNumber?.trim() ||
     'Cosmic User'
-  )
-    .trim()
-    .slice(0, 120);
+  ).slice(0, 120);
   const provider = detectProvider(user);
 
   try {
@@ -344,51 +345,85 @@ export async function signOutFirebaseUser(): Promise<void> {
   await signOut(firebaseAuth);
 }
 
-export async function syncConversationToCloud(
+const conversationSyncQueues = new Map<string, Promise<void>>();
+
+export function syncConversationToCloud(
   userId: string,
   conversation: ConversationEntity,
 ): Promise<void> {
   const convId = safeFirestoreId(conversation.conversationId, 'conv');
+  const queueKey = `${userId}:${convId}`;
+  const prev = conversationSyncQueues.get(queueKey) ?? Promise.resolve();
+
+  const next = prev
+    .catch(() => {})
+    .then(() => executeSyncConversationToCloud(userId, convId, conversation));
+
+  const tracked = next.finally(() => {
+    if (conversationSyncQueues.get(queueKey) === tracked) {
+      conversationSyncQueues.delete(queueKey);
+    }
+  });
+  conversationSyncQueues.set(queueKey, tracked);
+  return tracked;
+}
+
+async function executeSyncConversationToCloud(
+  userId: string,
+  convId: string,
+  conversation: ConversationEntity,
+): Promise<void> {
+  if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== userId) {
+    return;
+  }
+  if (conversation.messages.length === 0) {
+    return;
+  }
+
   const convPath = `users/${userId}/conversations/${convId}`;
   const convRef = doc(firestoreDb, 'users', userId, 'conversations', convId);
 
   try {
     const existingSnap = await getDoc(convRef);
+    const existingMsgsMap = new Map<string, { messageText?: unknown; timestamp?: unknown }>();
+
+    if (existingSnap.exists()) {
+      const existingMsgsSnap = await getDocs(
+        query(
+          collection(firestoreDb, 'users', userId, 'conversations', convId, 'messages'),
+          where('userId', '==', userId),
+        ),
+      );
+      for (const mDoc of existingMsgsSnap.docs) {
+        existingMsgsMap.set(mDoc.id, mDoc.data());
+      }
+    }
+
+    const payloads = buildConversationSyncPayloads({
+      userId,
+      conversation,
+      existingConversation: existingSnap.exists()
+        ? (existingSnap.data() as { clientCreatedAt?: unknown; clientUpdatedAt?: unknown })
+        : null,
+      existingMessages: existingMsgsMap,
+    });
+
     const batch = writeBatch(firestoreDb);
 
-    if (!existingSnap.exists()) {
+    if (payloads.convCreate) {
       batch.set(convRef, {
-        conversationId: convId,
-        userId,
-        title: (conversation.title || 'Cosmic Conversation').slice(0, 120),
-        activeMode: conversation.activeMode,
-        conversationType: conversation.conversationType,
-        messageCount: conversation.messages.length,
-        clientCreatedAt: Math.max(1, Math.floor(conversation.createdAt)),
-        clientUpdatedAt: Math.max(
-          Math.max(1, Math.floor(conversation.createdAt)),
-          Math.floor(conversation.updatedAt),
-        ),
+        ...payloads.convCreate,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
+    } else if (payloads.convUpdate) {
       batch.update(convRef, {
-        title: (conversation.title || 'Cosmic Conversation').slice(0, 120),
-        activeMode: conversation.activeMode,
-        conversationType: conversation.conversationType,
-        messageCount: conversation.messages.length,
-        clientUpdatedAt: Math.max(
-          Math.max(1, Math.floor(conversation.createdAt)),
-          Math.floor(conversation.updatedAt),
-        ),
+        ...payloads.convUpdate,
         updatedAt: serverTimestamp(),
       });
     }
 
-    // Write latest tail messages cleanly within batch limit
-    for (const msg of conversation.messages.slice(-40)) {
-      const msgId = safeFirestoreId(msg.messageId, 'msg');
+    for (const msgPayload of payloads.messageCreates) {
       const msgRef = doc(
         firestoreDb,
         'users',
@@ -396,24 +431,25 @@ export async function syncConversationToCloud(
         'conversations',
         convId,
         'messages',
-        msgId,
+        msgPayload.messageId,
       );
-      batch.set(
-        msgRef,
-        {
-          messageId: msgId,
-          conversationId: convId,
-          userId,
-          messageText: msg.messageText.slice(0, 8000),
-          sender: msg.sender,
-          messageType: msg.messageType,
-          activeMode: msg.activeMode,
-          timestamp: Math.max(1, Math.floor(msg.timestamp)),
-          messageOrder: Math.max(0, Math.floor(msg.messageOrder)),
-          createdAt: serverTimestamp(),
-        },
-        { merge: true },
+      batch.set(msgRef, {
+        ...msgPayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    for (const msgUpdate of payloads.messageUpdates) {
+      const msgRef = doc(
+        firestoreDb,
+        'users',
+        userId,
+        'conversations',
+        convId,
+        'messages',
+        msgUpdate.messageId,
       );
+      batch.update(msgRef, { ...msgUpdate.data });
     }
 
     await batch.commit();

@@ -63,6 +63,7 @@ export default function App() {
     cosmicState,
     isMicMuted,
     voiceOutputEnabled,
+    liveVoiceOutputEnabled,
     isChatResponding,
     isDeveloperVerified,
     isAdminAuthenticated,
@@ -99,6 +100,7 @@ export default function App() {
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,
+    toggleLiveVoiceOutput,
     toggleBadmashMode,
     confirmBadmash15Plus,
     cancelBadmash15Plus,
@@ -348,7 +350,7 @@ export default function App() {
           cosmicState={cosmicState}
           moodProfile={moodProfile}
           isMicMuted={isMicMuted}
-          voiceOutputEnabled={voiceOutputEnabled}
+          voiceOutputEnabled={liveVoiceOutputEnabled}
           isDeveloperVerified={isDeveloperVerified}
           pendingPowerOnUnlock={pendingPowerOnUnlock}
           isLive={isLive}
@@ -369,7 +371,7 @@ export default function App() {
           onResetCamera={() => setResetViewSignal((n) => n + 1)}
           onTogglePower={() => void togglePower()}
           onToggleMicMute={() => void toggleMicMute()}
-          onToggleVoiceOutput={toggleVoiceOutput}
+          onToggleVoiceOutput={toggleLiveVoiceOutput}
           onToggleBadmashMode={toggleBadmashMode}
           onRetryMicrophone={() => void retryMicrophone()}
           onConfirmWhatsAppDraft={() => void confirmWhatsAppDraft()}

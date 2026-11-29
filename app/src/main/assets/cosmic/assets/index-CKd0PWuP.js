@@ -13433,7 +13433,7 @@ function downloadSessionTranscriptTxt(session) {
 var UNIFIED_HISTORY_DB_NAME = "cosmic_ai_history_db";
 var UNIFIED_HISTORY_STORE_NAME = "conversations";
 var UNIFIED_HISTORY_STORAGE_KEY = "cosmic_unified_history_v1";
-var VOICE_OUTPUT_PREF_STORAGE_KEY = "cosmic_voice_output_enabled_v1";
+var VOICE_OUTPUT_PREF_STORAGE_KEY = "cosmic_voice_output_enabled_v2";
 function resolveLocalStorage(explicit) {
 	if (explicit) return explicit;
 	if (typeof window === "undefined") return null;
@@ -13791,12 +13791,11 @@ async function clearAllUnifiedConversations(storage) {
 }
 function loadVoiceOutputPreference(storage) {
 	const store = resolveLocalStorage(storage);
-	if (!store) return true;
+	if (!store) return false;
 	try {
-		if (store.getItem("cosmic_voice_output_enabled_v1") === "false") return false;
-		return true;
+		return store.getItem(VOICE_OUTPUT_PREF_STORAGE_KEY) === "true";
 	} catch {
-		return true;
+		return false;
 	}
 }
 function saveVoiceOutputPreference(enabled, storage) {
@@ -87466,6 +87465,81 @@ function createResilientPopupResolverClass(baseResolver) {
 		}
 	};
 }
+// src/utils/firestoreSyncHelpers.ts
+function safeFirestoreDocId(raw, prefix = "id") {
+	return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120) || `${prefix}_${Date.now()}`;
+}
+function buildConversationSyncPayloads(params) {
+	const convId = safeFirestoreDocId(params.conversation.conversationId, "conv");
+	const title = (params.conversation.title.trim() || "Cosmic Conversation").slice(0, 120);
+	const activeMode = params.conversation.activeMode === "badmash" ? "badmash" : "normal";
+	const conversationType = params.conversation.conversationType === "VOICE" || params.conversation.conversationType === "MIXED" ? params.conversation.conversationType : "TEXT";
+	const messageCount = Math.min(5e3, Math.max(0, Math.floor(params.conversation.messages.length)));
+	const rawCreated = Math.max(1, Math.floor(params.conversation.createdAt || Date.now()));
+	const rawUpdated = Math.max(rawCreated, Math.floor(params.conversation.updatedAt || rawCreated));
+	let convCreate = null;
+	let convUpdate = null;
+	if (!params.existingConversation) convCreate = {
+		conversationId: convId,
+		userId: params.userId,
+		title,
+		activeMode,
+		conversationType,
+		messageCount,
+		clientCreatedAt: rawCreated,
+		clientUpdatedAt: rawUpdated
+	};
+	else {
+		const existingCreatedAt = typeof params.existingConversation.clientCreatedAt === "number" && Number.isFinite(params.existingConversation.clientCreatedAt) && params.existingConversation.clientCreatedAt > 0 ? Math.floor(params.existingConversation.clientCreatedAt) : rawCreated;
+		const existingUpdatedAt = typeof params.existingConversation.clientUpdatedAt === "number" && Number.isFinite(params.existingConversation.clientUpdatedAt) && params.existingConversation.clientUpdatedAt > 0 ? Math.floor(params.existingConversation.clientUpdatedAt) : existingCreatedAt;
+		convUpdate = {
+			title,
+			activeMode,
+			conversationType,
+			messageCount,
+			clientUpdatedAt: Math.max(existingCreatedAt, existingUpdatedAt, rawUpdated)
+		};
+	}
+	const seenMsgIds = /* @__PURE__ */ new Set();
+	const messageCreates = [];
+	const messageUpdates = [];
+	for (const msg of params.conversation.messages.slice(-40)) {
+		const msgId = safeFirestoreDocId(msg.messageId, "msg");
+		if (seenMsgIds.has(msgId)) continue;
+		seenMsgIds.add(msgId);
+		const cleanText = msg.messageText.trim().slice(0, 8e3);
+		if (!cleanText) continue;
+		const cleanTimestamp = Math.max(1, Math.floor(msg.timestamp || Date.now()));
+		const cleanOrder = Math.min(1e4, Math.max(0, Math.floor(msg.messageOrder)));
+		const existingMsg = params.existingMessages.get(msgId);
+		if (existingMsg) {
+			if (existingMsg.messageText !== cleanText) messageUpdates.push({
+				messageId: msgId,
+				data: {
+					messageText: cleanText,
+					timestamp: cleanTimestamp
+				}
+			});
+		} else messageCreates.push({
+			messageId: msgId,
+			conversationId: convId,
+			userId: params.userId,
+			messageText: cleanText,
+			sender: msg.sender === "user" ? "user" : "cosmic",
+			messageType: msg.messageType === "TEXT" || msg.messageType === "VOICE" ? msg.messageType : "AI_RESPONSE",
+			activeMode: msg.activeMode === "badmash" ? "badmash" : "normal",
+			timestamp: cleanTimestamp,
+			messageOrder: cleanOrder
+		});
+	}
+	return {
+		convId,
+		convCreate,
+		convUpdate,
+		messageCreates,
+		messageUpdates
+	};
+}
 // src/services/firebaseClient.ts
 var app = getApps().length > 0 ? getApp() : initializeApp(firebase_applet_config_default);
 var ResilientPopupRedirectResolver = createResilientPopupResolverClass(browserPopupRedirectResolver);
@@ -87523,7 +87597,7 @@ function detectProvider(user) {
 	return "unknown";
 }
 function safeFirestoreId(raw, prefix = "id") {
-	return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120) || `${prefix}_${Date.now()}`;
+	return safeFirestoreDocId(raw, prefix);
 }
 async function getCurrentUserIdToken() {
 	const user = firebaseAuth.currentUser;
@@ -87540,7 +87614,7 @@ function subscribeAuthState(cb) {
 async function ensureUserProfile(user, ageAcknowledged15Plus = false) {
 	const userPath = `users/${user.uid}`;
 	const ref = doc(firestoreDb, "users", user.uid);
-	const displayName = (user.displayName || user.email?.split("@")[0] || user.phoneNumber || "Cosmic User").trim().slice(0, 120);
+	const displayName = (user.displayName?.trim() || user.email?.split("@")[0]?.trim() || user.phoneNumber?.trim() || "Cosmic User").slice(0, 120);
 	const provider = detectProvider(user);
 	try {
 		const snap = await getDoc(ref);
@@ -87673,48 +87747,54 @@ async function confirmPhoneOtpCode(confirmation, otpCode, ageAcknowledged15Plus 
 async function signOutFirebaseUser() {
 	await signOut(firebaseAuth);
 }
-async function syncConversationToCloud(userId, conversation) {
+var conversationSyncQueues = /* @__PURE__ */ new Map();
+function syncConversationToCloud(userId, conversation) {
 	const convId = safeFirestoreId(conversation.conversationId, "conv");
+	const queueKey = `${userId}:${convId}`;
+	const tracked = (conversationSyncQueues.get(queueKey) ?? Promise.resolve()).catch(() => {}).then(() => executeSyncConversationToCloud(userId, convId, conversation)).finally(() => {
+		if (conversationSyncQueues.get(queueKey) === tracked) conversationSyncQueues.delete(queueKey);
+	});
+	conversationSyncQueues.set(queueKey, tracked);
+	return tracked;
+}
+async function executeSyncConversationToCloud(userId, convId, conversation) {
+	if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== userId) return;
+	if (conversation.messages.length === 0) return;
 	const convPath = `users/${userId}/conversations/${convId}`;
 	const convRef = doc(firestoreDb, "users", userId, "conversations", convId);
 	try {
 		const existingSnap = await getDoc(convRef);
-		const batch = writeBatch(firestoreDb);
-		if (!existingSnap.exists()) batch.set(convRef, {
-			conversationId: convId,
+		const existingMsgsMap = /* @__PURE__ */ new Map();
+		if (existingSnap.exists()) {
+			const existingMsgsSnap = await getDocs(query(collection(firestoreDb, "users", userId, "conversations", convId, "messages"), where("userId", "==", userId)));
+			for (const mDoc of existingMsgsSnap.docs) existingMsgsMap.set(mDoc.id, mDoc.data());
+		}
+		const payloads = buildConversationSyncPayloads({
 			userId,
-			title: (conversation.title || "Cosmic Conversation").slice(0, 120),
-			activeMode: conversation.activeMode,
-			conversationType: conversation.conversationType,
-			messageCount: conversation.messages.length,
-			clientCreatedAt: Math.max(1, Math.floor(conversation.createdAt)),
-			clientUpdatedAt: Math.max(Math.max(1, Math.floor(conversation.createdAt)), Math.floor(conversation.updatedAt)),
+			conversation,
+			existingConversation: existingSnap.exists() ? existingSnap.data() : null,
+			existingMessages: existingMsgsMap
+		});
+		const batch = writeBatch(firestoreDb);
+		if (payloads.convCreate) batch.set(convRef, {
+			...payloads.convCreate,
 			createdAt: serverTimestamp(),
 			updatedAt: serverTimestamp()
 		});
-		else batch.update(convRef, {
-			title: (conversation.title || "Cosmic Conversation").slice(0, 120),
-			activeMode: conversation.activeMode,
-			conversationType: conversation.conversationType,
-			messageCount: conversation.messages.length,
-			clientUpdatedAt: Math.max(Math.max(1, Math.floor(conversation.createdAt)), Math.floor(conversation.updatedAt)),
+		else if (payloads.convUpdate) batch.update(convRef, {
+			...payloads.convUpdate,
 			updatedAt: serverTimestamp()
 		});
-		for (const msg of conversation.messages.slice(-40)) {
-			const msgId = safeFirestoreId(msg.messageId, "msg");
-			const msgRef = doc(firestoreDb, "users", userId, "conversations", convId, "messages", msgId);
+		for (const msgPayload of payloads.messageCreates) {
+			const msgRef = doc(firestoreDb, "users", userId, "conversations", convId, "messages", msgPayload.messageId);
 			batch.set(msgRef, {
-				messageId: msgId,
-				conversationId: convId,
-				userId,
-				messageText: msg.messageText.slice(0, 8e3),
-				sender: msg.sender,
-				messageType: msg.messageType,
-				activeMode: msg.activeMode,
-				timestamp: Math.max(1, Math.floor(msg.timestamp)),
-				messageOrder: Math.max(0, Math.floor(msg.messageOrder)),
+				...msgPayload,
 				createdAt: serverTimestamp()
-			}, { merge: true });
+			});
+		}
+		for (const msgUpdate of payloads.messageUpdates) {
+			const msgRef = doc(firestoreDb, "users", userId, "conversations", convId, "messages", msgUpdate.messageId);
+			batch.update(msgRef, { ...msgUpdate.data });
 		}
 		await batch.commit();
 	} catch (err) {
@@ -89767,6 +89847,7 @@ function useCosmicLive() {
 	const [unifiedConversations, setUnifiedConversations] = (0, import_react.useState)(() => loadUnifiedConversationsSync());
 	const [activeConversationId, setActiveConversationId] = (0, import_react.useState)(null);
 	const [voiceOutputEnabled, setVoiceOutputEnabled] = (0, import_react.useState)(() => loadVoiceOutputPreference());
+	const [liveVoiceOutputEnabled, setLiveVoiceOutputEnabled] = (0, import_react.useState)(true);
 	const [isChatResponding, setIsChatResponding] = (0, import_react.useState)(false);
 	const recentSessions = unifiedConversations.map(conversationToSessionRecord);
 	const [actionLogs, setActionLogs] = (0, import_react.useState)([]);
@@ -89810,6 +89891,7 @@ function useCosmicLive() {
 	const stateRef = (0, import_react.useRef)(cosmicState);
 	const isMicMutedRef = (0, import_react.useRef)(isMicMuted);
 	const voiceOutputEnabledRef = (0, import_react.useRef)(voiceOutputEnabled);
+	const liveVoiceOutputEnabledRef = (0, import_react.useRef)(liveVoiceOutputEnabled);
 	const isDeveloperVerifiedRef = (0, import_react.useRef)(isDeveloperVerified);
 	const featuresRef = (0, import_react.useRef)(features);
 	const backendUrlRef = (0, import_react.useRef)(backendUrl);
@@ -89891,6 +89973,9 @@ function useCosmicLive() {
 	(0, import_react.useEffect)(() => {
 		voiceOutputEnabledRef.current = voiceOutputEnabled;
 	}, [voiceOutputEnabled]);
+	(0, import_react.useEffect)(() => {
+		liveVoiceOutputEnabledRef.current = liveVoiceOutputEnabled;
+	}, [liveVoiceOutputEnabled]);
 	(0, import_react.useEffect)(() => {
 		isDeveloperVerifiedRef.current = isDeveloperVerified;
 	}, [isDeveloperVerified]);
@@ -90152,7 +90237,7 @@ function useCosmicLive() {
 		}));
 	}, [addLog]);
 	const playPcmChunk = (0, import_react.useCallback)(async (base64Data, mimeType) => {
-		if (!voiceOutputEnabledRef.current) return;
+		if (!liveVoiceOutputEnabledRef.current) return;
 		try {
 			const ctx = await ensureAudioContext();
 			if (ctx.state !== "running") await ctx.resume();
@@ -90961,7 +91046,7 @@ function useCosmicLive() {
 		appendTranscript("user", trimmed, "TEXT");
 		const ws = wsRef.current;
 		if (ws && ws.readyState === WebSocket.OPEN && isSessionReadyRef.current) {
-			if (voiceOutputEnabledRef.current) await ensureAudioContext();
+			if (liveVoiceOutputEnabledRef.current) await ensureAudioContext();
 			clearAudioQueue("user-text-interrupt");
 			setIsChatResponding(true);
 			ws.send(JSON.stringify({
@@ -91062,6 +91147,18 @@ function useCosmicLive() {
 				if (stateRef.current === "SPEAKING") setCosmicState(wsRef.current?.readyState === WebSocket.OPEN && isSessionReadyRef.current ? "LISTENING" : "IDLE");
 			}
 			addLog("info", "playback", next ? "Voice output enabled (Voice ON)." : "Voice output muted (Voice OFF, text only).");
+			return next;
+		});
+	}, [addLog, clearAudioQueue]);
+	const toggleLiveVoiceOutput = (0, import_react.useCallback)(() => {
+		setLiveVoiceOutputEnabled((prev) => {
+			const next = !prev;
+			liveVoiceOutputEnabledRef.current = next;
+			if (!next) {
+				clearAudioQueue("live-voice-muted");
+				if (stateRef.current === "SPEAKING") setCosmicState(wsRef.current?.readyState === WebSocket.OPEN && isSessionReadyRef.current ? "LISTENING" : "IDLE");
+			}
+			addLog("info", "playback", next ? "Live voice speaker enabled." : "Live voice speaker muted.");
 			return next;
 		});
 	}, [addLog, clearAudioQueue]);
@@ -91644,6 +91741,7 @@ function useCosmicLive() {
 		cosmicState,
 		isMicMuted,
 		voiceOutputEnabled,
+		liveVoiceOutputEnabled,
 		isChatResponding,
 		isDeveloperVerified,
 		isAdminAuthenticated: Boolean(adminToken),
@@ -91681,6 +91779,7 @@ function useCosmicLive() {
 		togglePower,
 		toggleMicMute,
 		toggleVoiceOutput,
+		toggleLiveVoiceOutput,
 		toggleBadmashMode,
 		confirmBadmash15Plus,
 		cancelBadmash15Plus,
@@ -91820,7 +91919,7 @@ function detectResponseMood(params) {
 }
 // src/App.tsx
 function App() {
-	const { mode, cosmicState, isMicMuted, voiceOutputEnabled, isChatResponding, isDeveloperVerified, isAdminAuthenticated, features, pendingWhatsAppDraft, errorMessage, micNotice, backendUrl, transcripts, unifiedConversations, activeConversationId, recentSessions, actionLogs, diagnosticLogs, diagnostics, speakerTestResult, liveKnowledge, unityAdsSnapshot, adSnackbarMessage, pendingPowerOnUnlock, powerOnAdNotice, lastAdRuleEvent, adElapsedActiveMs, sessionDurationMs, sessionDurationState, bridgeRuntime, audioLevelRef, userProfile, authLoading, syncingCloud, pendingBadmashDisclaimerOpen, blockedMessageIds, pendingPermissionDisclosure, togglePower, toggleMicMute, toggleVoiceOutput, toggleBadmashMode, confirmBadmash15Plus, cancelBadmash15Plus, reportOrBlockMessage, requestPermissionWithDisclosure, confirmPermissionDisclosure, dismissPermissionDisclosure, signInWithGoogle, startPhoneOtp, confirmPhoneOtp, signOutAccount, deleteAccountAndData, updateFeatures, runLiveKnowledgeSearch, clearLiveKnowledge, confirmWhatsAppDraft, dismissWhatsAppDraft, verifyAdminAccess, logoutAdmin, retryMicrophone, sendTextMessage, speakMessageAloud, testSpeaker, runManualSafeAction, updateBackendUrl, clearRecentSessions, openHistoryConversation, startNewConversation, deleteHistoryConversation, reloadRewardedAd, clearAdSnackbar, clearPowerOnAdNotice, clearError, clearMicNotice } = useCosmicLive();
+	const { mode, cosmicState, isMicMuted, voiceOutputEnabled, liveVoiceOutputEnabled, isChatResponding, isDeveloperVerified, isAdminAuthenticated, features, pendingWhatsAppDraft, errorMessage, micNotice, backendUrl, transcripts, unifiedConversations, activeConversationId, recentSessions, actionLogs, diagnosticLogs, diagnostics, speakerTestResult, liveKnowledge, unityAdsSnapshot, adSnackbarMessage, pendingPowerOnUnlock, powerOnAdNotice, lastAdRuleEvent, adElapsedActiveMs, sessionDurationMs, sessionDurationState, bridgeRuntime, audioLevelRef, userProfile, authLoading, syncingCloud, pendingBadmashDisclaimerOpen, blockedMessageIds, pendingPermissionDisclosure, togglePower, toggleMicMute, toggleVoiceOutput, toggleLiveVoiceOutput, toggleBadmashMode, confirmBadmash15Plus, cancelBadmash15Plus, reportOrBlockMessage, requestPermissionWithDisclosure, confirmPermissionDisclosure, dismissPermissionDisclosure, signInWithGoogle, startPhoneOtp, confirmPhoneOtp, signOutAccount, deleteAccountAndData, updateFeatures, runLiveKnowledgeSearch, clearLiveKnowledge, confirmWhatsAppDraft, dismissWhatsAppDraft, verifyAdminAccess, logoutAdmin, retryMicrophone, sendTextMessage, speakMessageAloud, testSpeaker, runManualSafeAction, updateBackendUrl, clearRecentSessions, openHistoryConversation, startNewConversation, deleteHistoryConversation, reloadRewardedAd, clearAdSnackbar, clearPowerOnAdNotice, clearError, clearMicNotice } = useCosmicLive();
 	const [surfaceView, setSurfaceView] = (0, import_react.useState)("chat");
 	const [resetViewSignal, setResetViewSignal] = (0, import_react.useState)(0);
 	const [privacyModalOpen, setPrivacyModalOpen] = (0, import_react.useState)(false);
@@ -91978,7 +92077,7 @@ function App() {
 				cosmicState,
 				moodProfile,
 				isMicMuted,
-				voiceOutputEnabled,
+				voiceOutputEnabled: liveVoiceOutputEnabled,
 				isDeveloperVerified,
 				pendingPowerOnUnlock,
 				isLive,
@@ -91999,7 +92098,7 @@ function App() {
 				onResetCamera: () => setResetViewSignal((n) => n + 1),
 				onTogglePower: () => void togglePower(),
 				onToggleMicMute: () => void toggleMicMute(),
-				onToggleVoiceOutput: toggleVoiceOutput,
+				onToggleVoiceOutput: toggleLiveVoiceOutput,
 				onToggleBadmashMode: toggleBadmashMode,
 				onRetryMicrophone: () => void retryMicrophone(),
 				onConfirmWhatsAppDraft: () => void confirmWhatsAppDraft(),

@@ -18,7 +18,7 @@ import {
 export const UNIFIED_HISTORY_DB_NAME = 'cosmic_ai_history_db';
 export const UNIFIED_HISTORY_STORE_NAME = 'conversations';
 export const UNIFIED_HISTORY_STORAGE_KEY = 'cosmic_unified_history_v1';
-export const VOICE_OUTPUT_PREF_STORAGE_KEY = 'cosmic_voice_output_enabled_v1';
+export const VOICE_OUTPUT_PREF_STORAGE_KEY = 'cosmic_voice_output_enabled_v2';
 
 export type HistoryFilterOption = 'all' | 'text' | 'voice' | 'normal' | 'badmash';
 
@@ -616,13 +616,11 @@ export async function clearAllUnifiedConversations(
 
 export function loadVoiceOutputPreference(storage?: StorageLike | null): boolean {
   const store = resolveLocalStorage(storage);
-  if (!store) return true;
+  if (!store) return false;
   try {
-    const raw = store.getItem(VOICE_OUTPUT_PREF_STORAGE_KEY);
-    if (raw === 'false') return false;
-    return true;
+    return store.getItem(VOICE_OUTPUT_PREF_STORAGE_KEY) === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 

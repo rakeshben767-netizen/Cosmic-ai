@@ -367,6 +367,7 @@ export function useCosmicLive() {
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState<boolean>(() =>
     loadVoiceOutputPreference(),
   );
+  const [liveVoiceOutputEnabled, setLiveVoiceOutputEnabled] = useState<boolean>(true);
   const [isChatResponding, setIsChatResponding] = useState<boolean>(false);
   const recentSessions: ConversationSessionRecord[] = unifiedConversations.map(
     conversationToSessionRecord,
@@ -423,6 +424,7 @@ export function useCosmicLive() {
   const stateRef = useRef<CosmicState>(cosmicState);
   const isMicMutedRef = useRef<boolean>(isMicMuted);
   const voiceOutputEnabledRef = useRef<boolean>(voiceOutputEnabled);
+  const liveVoiceOutputEnabledRef = useRef<boolean>(liveVoiceOutputEnabled);
   const isDeveloperVerifiedRef = useRef<boolean>(isDeveloperVerified);
   const featuresRef = useRef<CosmicFeaturesConfig>(features);
   const backendUrlRef = useRef<string>(backendUrl);
@@ -527,6 +529,10 @@ export function useCosmicLive() {
   useEffect(() => {
     voiceOutputEnabledRef.current = voiceOutputEnabled;
   }, [voiceOutputEnabled]);
+
+  useEffect(() => {
+    liveVoiceOutputEnabledRef.current = liveVoiceOutputEnabled;
+  }, [liveVoiceOutputEnabled]);
 
   useEffect(() => {
     isDeveloperVerifiedRef.current = isDeveloperVerified;
@@ -885,7 +891,7 @@ export function useCosmicLive() {
 
   const playPcmChunk = useCallback(
     async (base64Data: string, mimeType: string) => {
-      if (!voiceOutputEnabledRef.current) {
+      if (!liveVoiceOutputEnabledRef.current) {
         return;
       }
       try {
@@ -1990,7 +1996,7 @@ export function useCosmicLive() {
       // 2. Route via Live WebSocket if an active voice session is connected & ready
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && isSessionReadyRef.current) {
-        if (voiceOutputEnabledRef.current) {
+        if (liveVoiceOutputEnabledRef.current) {
           await ensureAudioContext();
         }
         clearAudioQueue('user-text-interrupt');
@@ -2146,6 +2152,25 @@ export function useCosmicLive() {
         }
       }
       addLog('info', 'playback', next ? 'Voice output enabled (Voice ON).' : 'Voice output muted (Voice OFF, text only).');
+      return next;
+    });
+  }, [addLog, clearAudioQueue]);
+
+  const toggleLiveVoiceOutput = useCallback(() => {
+    setLiveVoiceOutputEnabled((prev) => {
+      const next = !prev;
+      liveVoiceOutputEnabledRef.current = next;
+      if (!next) {
+        clearAudioQueue('live-voice-muted');
+        if (stateRef.current === 'SPEAKING') {
+          setCosmicState(
+            wsRef.current?.readyState === WebSocket.OPEN && isSessionReadyRef.current
+              ? 'LISTENING'
+              : 'IDLE',
+          );
+        }
+      }
+      addLog('info', 'playback', next ? 'Live voice speaker enabled.' : 'Live voice speaker muted.');
       return next;
     });
   }, [addLog, clearAudioQueue]);
@@ -3008,6 +3033,7 @@ export function useCosmicLive() {
     cosmicState,
     isMicMuted,
     voiceOutputEnabled,
+    liveVoiceOutputEnabled,
     isChatResponding,
     isDeveloperVerified,
     isAdminAuthenticated: Boolean(adminToken),
@@ -3045,6 +3071,7 @@ export function useCosmicLive() {
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,
+    toggleLiveVoiceOutput,
     toggleBadmashMode,
     confirmBadmash15Plus,
     cancelBadmash15Plus,
