@@ -2,11 +2,15 @@ package com.cosmicai.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Message
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -39,6 +43,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var rootContainer: FrameLayout
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var authPopupDialog: Dialog? = null
+    private var authPopupWebView: WebView? = null
     private var isActivityResumed: Boolean = false
     private val pendingSnackbarMessages = ArrayDeque<String>()
 
@@ -100,11 +106,15 @@ class MainActivity : AppCompatActivity() {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(true)
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 useWideViewPort = true
                 loadWithOverviewMode = true
             }
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(
                 CosmicNativeBridge(this@MainActivity),
                 "CosmicAndroidBridge"
@@ -172,6 +182,77 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                dismissAuthPopup()
+
+                val popup = WebView(this@MainActivity).apply {
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        javaScriptCanOpenWindowsAutomatically = true
+                        setSupportMultipleWindows(false)
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        userAgentString = userAgentString.replace("; wv", "")
+                    }
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            popupView: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val uri = request?.url ?: return false
+                            val scheme = uri.scheme?.lowercase() ?: ""
+                            if (scheme == "https" || scheme == "http") {
+                                return false
+                            }
+                            return super.shouldOverrideUrlLoading(popupView, request)
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onCloseWindow(window: WebView?) {
+                            dismissAuthPopup()
+                        }
+                    }
+                }
+
+                val dialog = Dialog(
+                    this@MainActivity,
+                    android.R.style.Theme_Material_NoActionBar_Fullscreen
+                ).apply {
+                    setContentView(
+                        popup,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    setOnDismissListener {
+                        authPopupWebView?.destroy()
+                        authPopupWebView = null
+                        authPopupDialog = null
+                    }
+                    show()
+                }
+
+                authPopupWebView = popup
+                authPopupDialog = dialog
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                dismissAuthPopup()
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
                 runOnUiThread {
@@ -315,7 +396,21 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    private fun dismissAuthPopup() {
+        runOnUiThread {
+            try {
+                authPopupDialog?.dismiss()
+            } catch (_: Exception) {
+                // ignore
+            }
+            authPopupWebView?.destroy()
+            authPopupWebView = null
+            authPopupDialog = null
+        }
+    }
+
     override fun onDestroy() {
+        dismissAuthPopup()
         UnityAdsManager.detachActivity(this)
         PlayBillingManager.detachActivity(this)
         webView.destroy()

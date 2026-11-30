@@ -30,6 +30,7 @@ export interface CosmicNativeBridge {
   reloadRewardedAd?: () => Promise<NativeActionResponse>;
   launchSubscriptionPurchase?: (productId: string) => Promise<NativeActionResponse>;
   queryActiveSubscriptions?: () => Promise<NativeActionResponse>;
+  copyToClipboard?: (text: string) => Promise<NativeActionResponse>;
 }
 
 interface RawAndroidWebViewBridge {
@@ -46,6 +47,7 @@ interface RawAndroidWebViewBridge {
   reloadRewardedAd?: () => string;
   launchSubscriptionPurchase?: (productId: string) => string;
   queryActiveSubscriptions?: () => string;
+  copyToClipboard?: (text: string) => string;
 }
 
 interface RawCapacitorWindow {
@@ -178,6 +180,14 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
             return safeParseBridgeJson(
               webViewBridge.queryActiveSubscriptions!(),
               'queryActiveSubscriptions',
+            );
+          }
+        : undefined,
+      copyToClipboard: webViewBridge.copyToClipboard
+        ? async (text: string) => {
+            return safeParseBridgeJson(
+              webViewBridge.copyToClipboard!(text),
+              'copyToClipboard',
             );
           }
         : undefined,

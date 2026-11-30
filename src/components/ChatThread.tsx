@@ -19,6 +19,7 @@ import type {
   LiveKnowledgeSearchResult,
   TranscriptEntry,
 } from '../types/cosmic.ts';
+import { getCosmicNativeBridge } from '../utils/androidBridge.ts';
 
 interface ChatThreadProps {
   messages: TranscriptEntry[];
@@ -40,6 +41,15 @@ function formatMessageTime(ts: number): string {
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
+  const nativeBridge = getCosmicNativeBridge();
+  if (nativeBridge?.copyToClipboard) {
+    try {
+      const res = await nativeBridge.copyToClipboard(text);
+      if (res.ok) return true;
+    } catch {
+      // Fallback to browser clipboard APIs below
+    }
+  }
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
@@ -233,28 +243,29 @@ export function ChatThread({
                         </span>
                       </div>
 
-                      <span className="font-mono text-[10px] tabular-nums text-slate-400/85">
-                        {formatMessageTime(entry.timestamp)}
-                      </span>
-                    </div>
-
-                    {/* Selectable Message Body */}
-                    <p className="select-text break-words whitespace-pre-wrap text-[13.5px] leading-relaxed sm:text-[14px]">
-                      {entry.text}
-                    </p>
-
-                    {isUser && (
-                      <div className="mt-1.5 flex items-center justify-end">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] tabular-nums text-slate-400/85">
+                          {formatMessageTime(entry.timestamp)}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => void handleCopy(entry.id, entry.text)}
-                          aria-label="Copy message"
-                          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCopy(entry.id, entry.text);
+                          }}
+                          data-testid={`copy-message-${entry.id}`}
+                          aria-label={isUser ? 'Copy message' : 'Copy response'}
+                          title={isCopied ? 'Copied!' : 'Copy to clipboard'}
+                          className={`inline-flex min-h-[26px] items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                            isCopied
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                          }`}
                         >
                           {isCopied ? (
                             <>
                               <Check className="h-3 w-3 text-emerald-400" />
-                              <span className="text-emerald-300">Copied</span>
+                              <span>Copied</span>
                             </>
                           ) : (
                             <>
@@ -264,25 +275,17 @@ export function ChatThread({
                           )}
                         </button>
                       </div>
-                    )}
+                    </div>
+
+                    {/* Selectable Message Body */}
+                    <p className="select-text break-words whitespace-pre-wrap text-[13.5px] leading-relaxed sm:text-[14px]">
+                      {entry.text}
+                    </p>
                   </div>
 
                   {/* Interactive Action Strip Below Each Cosmic AI Response */}
                   {!isUser && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(entry.id, entry.text)}
-                        aria-label="Copy reply"
-                        title="Copy"
-                        className="flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] text-slate-400 transition-colors hover:bg-white/8 hover:text-white"
-                      >
-                        {isCopied ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
 
                       <button
                         type="button"

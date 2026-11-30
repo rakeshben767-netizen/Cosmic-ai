@@ -21,11 +21,24 @@ interface AuthGateScreenProps {
 
 function formatGateAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
+  const currentHost =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this domain';
   if (code === 'auth/operation-not-allowed') {
-    return 'Phone Sign-In needs to be enabled in Firebase Console -> Authentication -> Sign-in method.';
+    return 'Phone Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method (or requires Blaze SMS plan). You can sign in directly using Continue with Google above.';
+  }
+  if (code === 'auth/billing-not-enabled') {
+    return 'Phone SMS OTP requires upgrading Firebase project to Blaze plan in Firebase Console. Use Continue with Google above for instant free sign-in.';
   }
   if (code === 'auth/unauthorized-domain') {
-    return 'This domain is not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.';
+    return `Domain "${currentHost}" is not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+  }
+  if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
+    return 'Enter a valid phone number with country code, e.g. +919876543210.';
+  }
+  if (code === 'auth/captcha-check-failed') {
+    return 'reCAPTCHA verification could not complete here. Please try Continue with Google or open in Chrome.';
   }
   if (code === 'auth/popup-closed-by-user') {
     return 'Sign-in window was closed before finishing.';
@@ -329,6 +342,9 @@ export function AuthGateScreen({
               </form>
             )}
             <div id="cosmic-auth-gate-recaptcha" />
+            <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+              Google Sign-In works immediately on Firebase free plan. Phone SMS OTP requires enabling Phone provider (Blaze plan) in Firebase Console.
+            </p>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 text-[11px] text-slate-400">

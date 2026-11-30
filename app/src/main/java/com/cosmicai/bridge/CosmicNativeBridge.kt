@@ -1,6 +1,8 @@
 package com.cosmicai.bridge
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -383,5 +385,18 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun queryActiveSubscriptions(): String {
         return PlayBillingManager.requestActiveSubscriptionsCheck().toString()
+    }
+
+    @JavascriptInterface
+    fun copyToClipboard(rawText: String?): String {
+        val text = rawText ?: ""
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return jsonResult(false, "Clipboard service unavailable.")
+            clipboard.setPrimaryClip(ClipData.newPlainText("COSMIC AI", text))
+            jsonResult(true, "Copied to clipboard.")
+        } catch (e: Exception) {
+            jsonResult(false, "Failed to copy text: ${e.message}")
+        }
     }
 }
