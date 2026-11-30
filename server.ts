@@ -48,6 +48,7 @@ import {
 } from './src/utils/conversationHistory.ts';
 import { SlidingWindowRateLimiter } from './src/utils/rateLimiter.ts';
 import { isRapResponseText } from './src/utils/pcmAudio.ts';
+import { normalizeTaporiTextForSpeech } from './src/utils/taporiPhonetics.ts';
 import {
   verifyEntitlementToken,
   verifyGooglePlaySubscriptionPurchase,
@@ -808,7 +809,8 @@ async function startServer() {
     const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
     const isRap = mode === 'badmash' && (Boolean(req.body?.isRap) || isRapResponseText(rawText));
     const voiceName = getVoiceNameForMode(mode);
-    const speakText = rawText.replace(/\s+/g, ' ').slice(0, 2200);
+    const normalizedSpeech = normalizeTaporiTextForSpeech(rawText, mode);
+    const speakText = (normalizedSpeech || rawText.replace(/\s+/g, ' ')).slice(0, 2200);
 
     let ai: GoogleGenAI;
     try {
@@ -821,54 +823,66 @@ async function startServer() {
       return;
     }
 
-    try {
-      const ttsResponse = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: speakText,
-                speechMetadata: {
-                  style:
-                    mode === 'badmash'
-                      ? isRap
-                        ? 'High-energy 1.5x tempo Mumbai Hindi hip-hop rap delivery in bold kadak voice. Lock into tight rhythmic beats with crisp syllable punch and crystal-clear Indian retroflex pronunciation on Tapori words like Bhidu, Apun, Kadak, Jhakaas, Bantai with zero stuttering.'
-                        : 'Bold, crisp, kadak Mumbai Hindi voice with crystal-clear Indian retroflex pronunciation on Tapori words like Bhidu (bhi-doo), Apun, Kadak, Jhakaas, Kopcha, Bantai. Speak firmly and clearly at natural steady cadence with zero stuttering, zero slurring, and zero mumbling.'
-                      : 'Warm, friendly, calm, polite Hindi and Hinglish assistant voice',
+    const speechStyle =
+      mode === 'badmash'
+        ? isRap
+          ? 'Confident, bold, authoritative Indian male Mumbai hip-hop rap voice in steady crisp cadence. Articulate every Devanagari, Hindi, and Tapori word cleanly on beat with sharp consonant punch, zero stuttering, zero slurring, and zero hesitation.'
+          : 'Bold, crisp, authoritative Indian Hindi Mumbai street voice ("kadak awaaz"). Pronounce every Devanagari, Hindi, Hinglish, and English word firmly with crisp retroflex stops (जैसे भिडू, कड़क, बंटाई, अपुन, झकास, लफड़ा), steady chest voice, clean consonant clarity, and zero stuttering, zero slurring, or syllable repetition.'
+        : 'Warm, friendly, calm, polite Hindi and Hinglish assistant voice';
+
+    const ttsModels =
+      mode === 'badmash'
+        ? ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
+        : ['gemini-3.8-flash-lite-tts'];
+
+    let lastTtsError = 'TTS generation failed.';
+    for (const modelName of ttsModels) {
+      try {
+        const ttsResponse = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: speakText,
+                  speechMetadata: {
+                    style: speechStyle,
+                  },
                 },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
             },
           },
-        },
-      });
+        });
 
-      const inlineData = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (!inlineData?.data) {
-        res.status(502).json({ ok: false, error: 'TTS returned no audio data.' });
+        const inlineData = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (!inlineData?.data) {
+          lastTtsError = `${modelName} returned no audio data.`;
+          continue;
+        }
+
+        res.json({
+          ok: true,
+          audioBase64: inlineData.data,
+          mimeType: inlineData.mimeType || 'audio/wav',
+          voice: voiceName,
+        });
         return;
+      } catch (err) {
+        lastTtsError = err instanceof Error ? err.message : 'TTS generation failed.';
+        console.warn(`[Cosmic TTS] ${modelName} error:`, lastTtsError);
       }
-
-      res.json({
-        ok: true,
-        audioBase64: inlineData.data,
-        mimeType: inlineData.mimeType || 'audio/wav',
-        voice: voiceName,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'TTS generation failed.';
-      console.warn('[Cosmic TTS] /api/tts error:', msg);
-      res.status(502).json({ ok: false, error: msg });
     }
+
+    res.status(502).json({ ok: false, error: lastTtsError });
   });
 
   // Protected Admin/Developer Authentication (never uses wildcard CORS)

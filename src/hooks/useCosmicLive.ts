@@ -84,6 +84,7 @@ import {
   resolveSpeechRateForPlayback,
   uint8ToBase64,
 } from '../utils/pcmAudio.ts';
+import { normalizeTaporiTextForSpeech } from '../utils/taporiPhonetics.ts';
 import { executeSafeToolCall, sanitizeActionArgsForLog } from '../utils/safeActions.ts';
 import { detectBridgeEnvironment, getCosmicNativeBridge } from '../utils/androidBridge.ts';
 import {
@@ -174,21 +175,6 @@ interface ServerWsMessage {
   result?: LiveKnowledgeSearchResult;
   ts?: number;
 }
-
-function buildVoiceTextureCurve(roughnessMix: number): Float32Array<ArrayBuffer> {
-  const samples = 1024;
-  const buffer = new ArrayBuffer(samples * 4);
-  const curve = new Float32Array(buffer);
-  for (let i = 0; i < samples; i++) {
-    const x = (i * 2) / (samples - 1) - 1;
-    const warm = Math.tanh(2.2 * x) / Math.tanh(2.2);
-    curve[i] = (1 - roughnessMix) * x + roughnessMix * warm;
-  }
-  return curve;
-}
-
-const NORMAL_CURVE = buildVoiceTextureCurve(0);
-const BADMASH_HUSKY_CURVE = buildVoiceTextureCurve(0);
 
 const DEFAULT_ANDROID_BACKEND_URL =
   import.meta.env.VITE_BACKEND_URL?.trim() ||
@@ -475,7 +461,6 @@ export function useCosmicLive() {
 
   // Persistent single AudioContext + Badmash Husky/Bass EQ -> Compressor -> GainNode -> Analyser -> destination
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const badmashRoughnessShaperRef = useRef<WaveShaperNode | null>(null);
   const badmashBassFilterRef = useRef<BiquadFilterNode | null>(null);
   const badmashPresenceFilterRef = useRef<BiquadFilterNode | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
@@ -516,20 +501,16 @@ export function useCosmicLive() {
 
   useEffect(() => {
     modeRef.current = mode;
-    const shaper = badmashRoughnessShaperRef.current;
     const bassFilter = badmashBassFilterRef.current;
     const presenceFilter = badmashPresenceFilterRef.current;
     const gainNode = masterGainRef.current;
     const ctx = audioCtxRef.current;
-    if (shaper) {
-      shaper.curve = mode === 'badmash' ? BADMASH_HUSKY_CURVE : NORMAL_CURVE;
-    }
     if (ctx && ctx.state !== 'closed') {
       if (bassFilter) {
         bassFilter.gain.setTargetAtTime(0, ctx.currentTime, 0.06);
       }
       if (presenceFilter) {
-        presenceFilter.gain.setTargetAtTime(mode === 'badmash' ? 3.2 : 0, ctx.currentTime, 0.06);
+        presenceFilter.gain.setTargetAtTime(mode === 'badmash' ? 2.8 : 0, ctx.currentTime, 0.06);
       }
       if (gainNode) {
         gainNode.gain.setTargetAtTime(1.0, ctx.currentTime, 0.06);
@@ -1005,19 +986,15 @@ export function useCosmicLive() {
       const presenceFilter = ctx.createBiquadFilter();
       presenceFilter.type = 'peaking';
       presenceFilter.frequency.value = 2800;
-      presenceFilter.Q.value = 1.0;
-      presenceFilter.gain.value = modeRef.current === 'badmash' ? 3.2 : 0;
-
-      const roughnessShaper = ctx.createWaveShaper();
-      roughnessShaper.oversample = '2x';
-      roughnessShaper.curve = modeRef.current === 'badmash' ? BADMASH_HUSKY_CURVE : NORMAL_CURVE;
+      presenceFilter.Q.value = 0.9;
+      presenceFilter.gain.value = modeRef.current === 'badmash' ? 2.8 : 0;
 
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -16;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 3.2;
-      compressor.attack.value = 0.005;
-      compressor.release.value = 0.14;
+      compressor.threshold.value = -12;
+      compressor.knee.value = 15;
+      compressor.ratio.value = 2.0;
+      compressor.attack.value = 0.015;
+      compressor.release.value = 0.2;
 
       const gain = ctx.createGain();
       gain.gain.value = 1.0;
@@ -1026,14 +1003,12 @@ export function useCosmicLive() {
       analyser.fftSize = 256;
 
       bassFilter.connect(presenceFilter);
-      presenceFilter.connect(roughnessShaper);
-      roughnessShaper.connect(compressor);
+      presenceFilter.connect(compressor);
       compressor.connect(gain);
       gain.connect(analyser);
       analyser.connect(ctx.destination);
 
       audioCtxRef.current = ctx;
-      badmashRoughnessShaperRef.current = roughnessShaper;
       badmashBassFilterRef.current = bassFilter;
       badmashPresenceFilterRef.current = presenceFilter;
       masterGainRef.current = gain;
@@ -1121,7 +1096,8 @@ export function useCosmicLive() {
         source.connect(badmashBassFilterRef.current ?? gainNode);
 
         const now = ctx.currentTime;
-        const startAt = Math.max(now + 0.015, nextStartTimeRef.current);
+        const isStartingOrRecovering = nextStartTimeRef.current <= now + 0.002;
+        const startAt = isStartingOrRecovering ? now + 0.06 : nextStartTimeRef.current;
         nextStartTimeRef.current =
           startAt + computePlaybackDuration(audioBuffer.duration, playbackRate);
 
@@ -2202,7 +2178,9 @@ export function useCosmicLive() {
       ) {
         try {
           window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(text);
+          const utterance = new SpeechSynthesisUtterance(
+            normalizeTaporiTextForSpeech(text, speakMode) || text,
+          );
           utterance.lang = 'hi-IN';
           utterance.rate = playbackRate;
           utterance.onstart = () => {

@@ -79,6 +79,9 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /TAPORI WORD PRONUNCIATION & PHONETIC CLARITY/i);
     assert.match(badmashPrompt, /CLEAR VOICE & KADAK PRONUNCIATION/i);
     assert.match(badmashPrompt, /NEVER say "bhiru"/i);
+    assert.match(badmashPrompt, /at most 1 to 2 Tapori punchwords per sentence/i);
+    assert.match(badmashPrompt, /zero syllable hesitation/i);
+    assert.doesNotMatch(badmashPrompt, /bhi-ḍoo|k-a-d-a-k|shaa-naa-pan-tee/i);
     assert.match(badmashPrompt, /AT LEAST 100 WORDS/i);
     assert.match(badmashPrompt, /1\.5x/i);
     assert.match(badmashPrompt, /Sure, I can help you/i);
