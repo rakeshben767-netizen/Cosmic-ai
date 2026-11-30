@@ -36,6 +36,7 @@ import {
   createInitialAdTriggerState,
   evaluateAppLoadTrigger,
   evaluatePowerOnRequest,
+  getAdIntervalForMode,
   resolveRewardedAdOutcome,
   type AdTriggerState,
 } from '../utils/adTriggerEngine.ts';

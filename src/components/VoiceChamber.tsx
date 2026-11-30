@@ -204,6 +204,7 @@ export function VoiceChamber({
                 type="button"
                 onClick={onOpenSubscription}
                 data-testid="voice-pro-button"
+                aria-label={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
                 className={`flex h-10 items-center gap-1.5 rounded-xl border px-2.5 font-mono text-[10px] font-semibold sm:text-xs ${
                   isPremium
                     ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'

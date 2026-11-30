@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
   Check,
+  Crown,
   Flame,
   Loader2,
   LogIn,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal.tsx';
 import { AdminAccessModal } from './components/AdminAccessModal.tsx';
+import { AuthGateScreen } from './components/AuthGateScreen.tsx';
 import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
 import { ChatThread } from './components/ChatThread.tsx';
 import { HistoryModal } from './components/HistoryModal.tsx';
@@ -26,11 +28,17 @@ import { PermissionDisclosureModal } from './components/PermissionDisclosureModa
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal.tsx';
 import { ReportResponseModal } from './components/ReportResponseModal.tsx';
 import { SettingsFeaturesModal } from './components/SettingsFeaturesModal.tsx';
+import { SubscriptionModal } from './components/SubscriptionModal.tsx';
 import { VoiceChamber } from './components/VoiceChamber.tsx';
 import { useCosmicLive } from './hooks/useCosmicLive.ts';
 import type { TranscriptEntry } from './types/cosmic.ts';
 import { classifyLatency } from './utils/latency.ts';
 import { detectResponseMood, MOOD_VISUAL_PROFILES } from './utils/responseMood.ts';
+import {
+  canUseTextMessage,
+  canUseVoiceSession,
+  getSubscriptionPlanById,
+} from './utils/subscriptionEntitlements.ts';
 
 interface SpeechRecognitionAlternativeLike {
   transcript?: string;
@@ -87,6 +95,7 @@ export default function App() {
     powerOnAdNotice,
     lastAdRuleEvent,
     adElapsedActiveMs,
+    activeAdIntervalSec,
     sessionDurationMs,
     sessionDurationState,
     bridgeRuntime,
@@ -94,9 +103,22 @@ export default function App() {
     userProfile,
     authLoading,
     syncingCloud,
+    entitlement,
+    isPremium,
+    usageQuota,
+    subscriptionModalOpen,
+    upgradePromptReason,
+    billingBusy,
+    billingStatusMessage,
+    billingErrorMessage,
     pendingBadmashDisclaimerOpen,
     blockedMessageIds,
     pendingPermissionDisclosure,
+    setActiveChannel,
+    openSubscriptionModal,
+    closeSubscriptionModal,
+    purchaseSubscriptionPlan,
+    restorePlayPurchases,
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,
@@ -304,10 +326,54 @@ export default function App() {
 
   const handleOpenVoiceMode = () => {
     setMoreMenuOpen(false);
+    if (isDictating) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsDictating(false);
+    }
+    setActiveChannel('voice');
     setSurfaceView('voice');
   };
 
+  const handleBackToChat = () => {
+    setActiveChannel('text');
+    setSurfaceView('chat');
+  };
+
   const latencyStatus = classifyLatency(diagnostics.backendLatencyMs, isLive);
+  const textQuotaStatus = canUseTextMessage(usageQuota, mode, isPremium);
+  const voiceQuotaStatus = canUseVoiceSession(usageQuota, mode, isPremium);
+  const voiceRemainingMin = Math.ceil(voiceQuotaStatus.remainingMs / 60_000);
+  const voiceLimitMin = Math.round(voiceQuotaStatus.limitMs / 60_000);
+  const voiceRemainingLabel = isPremium
+    ? 'Pro Unlimited'
+    : `${voiceRemainingMin}m/${voiceLimitMin}m`;
+  const activePlanTitle =
+    isPremium && entitlement.planId ? getSubscriptionPlanById(entitlement.planId).title : null;
+
+  // Mandatory Auth Gate before accessing Cosmic AI
+  if (authLoading || !userProfile) {
+    return (
+      <>
+        <AuthGateScreen
+          authLoading={authLoading}
+          onGoogleSignIn={signInWithGoogle}
+          onStartPhoneOtp={startPhoneOtp}
+          onConfirmPhoneOtp={confirmPhoneOtp}
+          onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+          onClearAllData={deleteAccountAndData}
+        />
+        <PrivacyPolicyModal
+          open={privacyModalOpen}
+          onClose={() => setPrivacyModalOpen(false)}
+          onOpenDeleteAccount={() => setPrivacyModalOpen(false)}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#060913] text-slate-100 select-none">
@@ -352,6 +418,8 @@ export default function App() {
           isMicMuted={isMicMuted}
           voiceOutputEnabled={liveVoiceOutputEnabled}
           isDeveloperVerified={isDeveloperVerified}
+          isPremium={isPremium}
+          voiceQuotaLabel={voiceRemainingLabel}
           pendingPowerOnUnlock={pendingPowerOnUnlock}
           isLive={isLive}
           diagnostics={diagnostics}
@@ -365,9 +433,10 @@ export default function App() {
           micNotice={micNotice}
           pendingWhatsAppDraft={pendingWhatsAppDraft}
           liveKnowledge={liveKnowledge}
-          onBackToChat={() => setSurfaceView('chat')}
+          onBackToChat={handleBackToChat}
           onHiddenBrandTap={handleHiddenBrandTap}
           onOpenHistory={() => setHistoryModalOpen(true)}
+          onOpenSubscription={() => openSubscriptionModal()}
           onResetCamera={() => setResetViewSignal((n) => n + 1)}
           onTogglePower={() => void togglePower()}
           onToggleMicMute={() => void toggleMicMute()}
@@ -482,6 +551,25 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    setMoreMenuOpen(false);
+                    openSubscriptionModal();
+                  }}
+                  data-testid="header-pro-button"
+                  aria-label={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
+                  title={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
+                  className={`flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-bold transition-colors sm:h-10 sm:px-2.5 ${
+                    isPremium
+                      ? 'border-amber-400/55 bg-amber-500/20 text-amber-200'
+                      : 'border-amber-400/40 bg-amber-500/12 text-amber-200 hover:bg-amber-500/25'
+                  }`}
+                >
+                  <Crown className="h-3.5 w-3.5 text-amber-300" />
+                  <span className="hidden sm:inline">{isPremium ? 'PRO' : 'Go Pro'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     setAccountModalOpen(true);
                     setMoreMenuOpen(false);
                   }}
@@ -584,6 +672,24 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        setMoreMenuOpen(false);
+                        openSubscriptionModal();
+                      }}
+                      data-testid="menu-pro-button"
+                      className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-amber-200 hover:bg-white/10"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Crown className="h-4 w-4 text-amber-300" />
+                        <span>{isPremium ? 'Cosmic Pro & Modes' : 'Upgrade to Cosmic Pro'}</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-amber-300">
+                        {isPremium ? 'PRO' : '₹49+'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
                         setAccountModalOpen(true);
                         setMoreMenuOpen(false);
                       }}
@@ -633,23 +739,6 @@ export default function App() {
                     ? 'Weak network detected — Cosmic AI will not work properly without a good connection.'
                     : 'If your network is not good, Cosmic AI will not work properly. (Green: Best · Yellow: Medium · Red: Low)'}
                 </div>
-              </div>
-            )}
-
-            {/* Active Live Voice Mini-Bar when user navigates to Text Chat during active voice session */}
-            {isLive && (
-              <div className="mx-auto mt-2 flex w-full max-w-3xl items-center justify-between gap-2 rounded-xl border border-sky-400/35 bg-sky-500/12 px-3 py-1.5 text-xs">
-                <span className="flex items-center gap-2 font-medium text-sky-100">
-                  <AudioLines className="h-3.5 w-3.5 animate-pulse text-cyan-300" />
-                  <span>Voice session live ({cosmicState})</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={handleOpenVoiceMode}
-                  className="rounded-lg border border-sky-400/45 bg-sky-500/20 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500/30"
-                >
-                  Open Cosmic Ball
-                </button>
               </div>
             )}
           </header>
@@ -741,6 +830,22 @@ export default function App() {
                 </div>
               )}
 
+              {!isPremium && (
+                <div className="flex items-center justify-between px-2 text-[11px] text-slate-400">
+                  <span className="font-mono">
+                    {isBadmash ? 'Badmash Text' : 'Normal Text'}: {textQuotaStatus.remainingLabel} ·{' '}
+                    {activeAdIntervalSec === 180 ? '3m Ads' : '4m Ads'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openSubscriptionModal()}
+                    className="font-semibold text-amber-300 hover:text-amber-200"
+                  >
+                    Remove Ads · Go Pro
+                  </button>
+                </div>
+              )}
+
               {/* Clean Futuristic Composer Bar: [Input] [Mic] [Voice Wave / Send when typing] */}
               <form
                 onSubmit={handleSendText}
@@ -822,12 +927,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Text & Voice Conversation History Slide-Out Drawer */}
+      {/* Separated Text & Voice Conversation History Slide-Out Drawer */}
       <HistoryModal
         open={historyModalOpen}
         conversations={unifiedConversations}
         activeConversationId={activeConversationId}
         userProfile={userProfile}
+        isPremium={isPremium}
+        onOpenSubscription={() =>
+          openSubscriptionModal('Exporting .txt chat history requires Cosmic Pro.')
+        }
         onOpenAccount={() => {
           setHistoryModalOpen(false);
           setAccountModalOpen(true);
@@ -856,14 +965,35 @@ export default function App() {
       <AccountModal
         open={accountModalOpen}
         userProfile={userProfile}
+        isPremium={isPremium}
+        activePlanLabel={activePlanTitle}
         authLoading={authLoading}
         syncingCloud={syncingCloud}
         onClose={() => setAccountModalOpen(false)}
+        onOpenSubscription={() => openSubscriptionModal()}
         onGoogleSignIn={signInWithGoogle}
         onStartPhoneOtp={startPhoneOtp}
         onConfirmPhoneOtp={confirmPhoneOtp}
         onSignOut={signOutAccount}
         onDeleteAccountAndData={deleteAccountAndData}
+      />
+
+      {/* Cosmic Pro Subscription & Quota Modal */}
+      <SubscriptionModal
+        open={subscriptionModalOpen}
+        entitlement={entitlement}
+        isPremium={isPremium}
+        usageQuota={usageQuota}
+        features={features}
+        upgradeReason={upgradePromptReason}
+        billingBusy={billingBusy}
+        billingStatusMessage={billingStatusMessage}
+        billingErrorMessage={billingErrorMessage}
+        hasNativePlayBilling={bridgeRuntime.hasNativeBridge}
+        onClose={closeSubscriptionModal}
+        onPurchasePlan={purchaseSubscriptionPlan}
+        onRestorePurchases={restorePlayPurchases}
+        onUpdateFeatures={updateFeatures}
       />
 
       {/* Badmash Mode 15+ Disclaimer Gate */}
