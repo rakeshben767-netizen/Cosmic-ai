@@ -417,33 +417,42 @@ export function ChatThread({
             )}
 
             {isResponding && (
-              <div data-testid="chat-loading-indicator" className="flex items-start">
+              <div
+                data-testid="chat-loading-indicator"
+                role="status"
+                aria-live="polite"
+                className="flex items-start"
+              >
                 <div
-                  className={`flex items-center gap-2.5 rounded-2xl rounded-bl-sm border px-3.5 py-2.5 text-xs ${
+                  className={`flex items-center gap-3 rounded-2xl rounded-bl-sm border px-3.5 py-2.5 text-xs shadow-md backdrop-blur-sm ${
                     isBadmash
-                      ? 'border-rose-500/40 bg-[#210b1c]/90 text-rose-200'
-                      : 'border-sky-400/35 bg-[#0b162c]/90 text-sky-200'
+                      ? 'border-rose-500/40 bg-gradient-to-r from-[#230b1c]/92 via-[#1a0a22]/90 to-[#230b1c]/92 text-rose-100 shadow-[0_4px_18px_rgba(244,63,94,0.14)]'
+                      : 'border-sky-400/35 bg-gradient-to-r from-[#0b162c]/92 via-[#091b33]/90 to-[#0b162c]/92 text-sky-100 shadow-[0_4px_18px_rgba(56,189,248,0.12)]'
                   }`}
                 >
-                  <span className="flex items-center gap-1">
+                  {/* Subtle cosmic equalizer wave (compositor-only transform/opacity) */}
+                  <span
+                    aria-hidden="true"
+                    className="flex h-4 items-center gap-1"
+                  >
                     <span
-                      className={`h-1.5 w-1.5 animate-bounce rounded-full ${
+                      className={`h-2.5 w-1 origin-center animate-[pulse_1.1s_ease-in-out_infinite] rounded-full motion-reduce:animate-none ${
                         isBadmash ? 'bg-rose-400' : 'bg-sky-400'
                       }`}
                     />
                     <span
-                      className={`h-1.5 w-1.5 animate-bounce rounded-full [animation-delay:120ms] ${
+                      className={`h-3.5 w-1 origin-center animate-[pulse_1.1s_ease-in-out_200ms_infinite] rounded-full motion-reduce:animate-none ${
                         isBadmash ? 'bg-fuchsia-400' : 'bg-cyan-300'
                       }`}
                     />
                     <span
-                      className={`h-1.5 w-1.5 animate-bounce rounded-full [animation-delay:240ms] ${
+                      className={`h-2 w-1 origin-center animate-[pulse_1.1s_ease-in-out_400ms_infinite] rounded-full motion-reduce:animate-none ${
                         isBadmash ? 'bg-violet-400' : 'bg-sky-300'
                       }`}
                     />
                   </span>
-                  <span className="font-mono text-[11px]">
-                    {isBadmash ? 'Cosmic dimag laga raha hai...' : 'Cosmic is thinking...'}
+                  <span className="animate-[pulse_1.8s_ease-in-out_infinite] text-[12px] font-medium tracking-wide motion-reduce:animate-none">
+                    Cosmic is thinking...
                   </span>
                 </div>
               </div>

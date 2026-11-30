@@ -47,6 +47,7 @@ import {
   sanitizeConversationMemoryPayload,
 } from './src/utils/conversationHistory.ts';
 import { SlidingWindowRateLimiter } from './src/utils/rateLimiter.ts';
+import { isRapResponseText } from './src/utils/pcmAudio.ts';
 import {
   verifyEntitlementToken,
   verifyGooglePlaySubscriptionPurchase,
@@ -805,8 +806,9 @@ async function startServer() {
     }
 
     const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
+    const isRap = mode === 'badmash' && (Boolean(req.body?.isRap) || isRapResponseText(rawText));
     const voiceName = getVoiceNameForMode(mode);
-    const speakText = rawText.replace(/\s+/g, ' ').slice(0, 800);
+    const speakText = rawText.replace(/\s+/g, ' ').slice(0, 2200);
 
     let ai: GoogleGenAI;
     try {
@@ -831,7 +833,9 @@ async function startServer() {
                 speechMetadata: {
                   style:
                     mode === 'badmash'
-                      ? 'Confident, street-smart, witty Mumbai Hinglish attitude with crisp pronunciation'
+                      ? isRap
+                        ? 'High-energy 1.5x tempo Mumbai Hindi hip-hop rap delivery in bold kadak voice. Lock into tight rhythmic beats with crisp syllable punch and crystal-clear Indian retroflex pronunciation on Tapori words like Bhidu, Apun, Kadak, Jhakaas, Bantai with zero stuttering.'
+                        : 'Bold, crisp, kadak Mumbai Hindi voice with crystal-clear Indian retroflex pronunciation on Tapori words like Bhidu (bhi-doo), Apun, Kadak, Jhakaas, Kopcha, Bantai. Speak firmly and clearly at natural steady cadence with zero stuttering, zero slurring, and zero mumbling.'
                       : 'Warm, friendly, calm, polite Hindi and Hinglish assistant voice',
                 },
               },

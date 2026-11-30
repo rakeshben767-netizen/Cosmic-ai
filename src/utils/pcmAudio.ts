@@ -139,6 +139,7 @@ export function computeRmsLevel(samples: Float32Array): number {
 export const MIN_SPEECH_RATE = 0.75;
 export const MAX_SPEECH_RATE = 1.5;
 export const DEFAULT_SPEECH_RATE = 1.0;
+export const RAP_SPEECH_RATE = 1.5;
 
 export function clampSpeechRate(rate: unknown): number {
   if (typeof rate !== 'number' || !Number.isFinite(rate)) {
@@ -146,6 +147,46 @@ export function clampSpeechRate(rate: unknown): number {
   }
   const clamped = Math.min(MAX_SPEECH_RATE, Math.max(MIN_SPEECH_RATE, rate));
   return Math.round(clamped * 100) / 100;
+}
+
+export function isRapRequestText(text?: string | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return /\b(rap|rapping|rapper|cypher|freestyle|spit bars|hip[\s-]?hop)\b|(rap\s+(suna|bol|kar|battle|gaa|likh))|(रैप)/i.test(
+    text,
+  );
+}
+
+export function isRapResponseText(text?: string | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  const lines = trimmed
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const words = trimmed.split(/\s+/).filter(Boolean);
+
+  if (lines.length >= 6 && words.length >= 45) {
+    return true;
+  }
+  if (
+    lines.length >= 4 &&
+    /\b(rap|beat|mic check|flow|cypher|verse|bars|bantai|kadak|jhakaas)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveSpeechRateForPlayback(
+  mode: 'normal' | 'badmash',
+  isRap: boolean,
+): number {
+  if (mode === 'badmash' && isRap) {
+    return RAP_SPEECH_RATE;
+  }
+  return DEFAULT_SPEECH_RATE;
 }
 
 export function computePlaybackDuration(

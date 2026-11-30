@@ -92,7 +92,7 @@ export const SUBSCRIPTION_PERKS: Array<{ title: string; detail: string }> = [
   },
   {
     title: 'All Pro Modes & Customization Unlocked',
-    detail: 'Extreme Badmash Roaster, Custom Rap Battles, Personalized Shayari, and Speech Speed controls.',
+    detail: 'Extreme Badmash Roaster, Custom Rap Battles, Personalized Shayari, and Badmash Mode controls.',
   },
   {
     title: 'Cloud Memory & .TXT Chat Export',

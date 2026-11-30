@@ -77,8 +77,11 @@ import {
   computeRmsLevel,
   float32ToInt16Pcm,
   int16BytesToFloat32,
+  isRapRequestText,
+  isRapResponseText,
   parsePcmMimeType,
   resampleFloat32,
+  resolveSpeechRateForPlayback,
   uint8ToBase64,
 } from '../utils/pcmAudio.ts';
 import { executeSafeToolCall, sanitizeActionArgsForLog } from '../utils/safeActions.ts';
@@ -281,23 +284,7 @@ function getInitialBackendUrl(): string {
 }
 
 function getInitialFeatures(): CosmicFeaturesConfig {
-  // Always keep internal Featured/engine systems enabled in background for normal users,
-  // while preserving the user's preferred speechRate across reloads.
-  let speechRate = DEFAULT_COSMIC_FEATURES.speechRate;
-  if (typeof window !== 'undefined') {
-    try {
-      const savedRaw = window.localStorage.getItem(FEATURES_STORAGE_KEY);
-      if (savedRaw) {
-        const parsed = JSON.parse(savedRaw) as Partial<CosmicFeaturesConfig>;
-        if (typeof parsed.speechRate === 'number' && Number.isFinite(parsed.speechRate)) {
-          speechRate = clampSpeechRate(parsed.speechRate);
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }
-  return { ...DEFAULT_COSMIC_FEATURES, speechRate };
+  return { ...DEFAULT_COSMIC_FEATURES };
 }
 
 function describeResponseTarget(res: Response): string {
@@ -523,6 +510,9 @@ export function useCosmicLive() {
   const unityAdsSnapshotRef = useRef<UnityAdsSnapshot | null>(null);
   const adWatchdogTimerRef = useRef<number | null>(null);
   const snackbarTimerRef = useRef<number | null>(null);
+  const isLiveRapTurnRef = useRef<boolean>(false);
+  const liveOutputBufferRef = useRef<string>('');
+  const lastTextPromptWasRapRef = useRef<boolean>(false);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -536,13 +526,13 @@ export function useCosmicLive() {
     }
     if (ctx && ctx.state !== 'closed') {
       if (bassFilter) {
-        bassFilter.gain.setTargetAtTime(mode === 'badmash' ? 1.8 : 0, ctx.currentTime, 0.06);
+        bassFilter.gain.setTargetAtTime(0, ctx.currentTime, 0.06);
       }
       if (presenceFilter) {
-        presenceFilter.gain.setTargetAtTime(mode === 'badmash' ? 2.4 : 0, ctx.currentTime, 0.06);
+        presenceFilter.gain.setTargetAtTime(mode === 'badmash' ? 3.2 : 0, ctx.currentTime, 0.06);
       }
       if (gainNode) {
-        gainNode.gain.setTargetAtTime(mode === 'badmash' ? 1.02 : 1.0, ctx.currentTime, 0.06);
+        gainNode.gain.setTargetAtTime(1.0, ctx.currentTime, 0.06);
       }
     }
   }, [mode]);
@@ -1010,13 +1000,13 @@ export function useCosmicLive() {
       const bassFilter = ctx.createBiquadFilter();
       bassFilter.type = 'lowshelf';
       bassFilter.frequency.value = 140;
-      bassFilter.gain.value = modeRef.current === 'badmash' ? 1.8 : 0;
+      bassFilter.gain.value = 0;
 
       const presenceFilter = ctx.createBiquadFilter();
       presenceFilter.type = 'peaking';
       presenceFilter.frequency.value = 2800;
       presenceFilter.Q.value = 1.0;
-      presenceFilter.gain.value = modeRef.current === 'badmash' ? 2.4 : 0;
+      presenceFilter.gain.value = modeRef.current === 'badmash' ? 3.2 : 0;
 
       const roughnessShaper = ctx.createWaveShaper();
       roughnessShaper.oversample = '2x';
@@ -1030,7 +1020,7 @@ export function useCosmicLive() {
       compressor.release.value = 0.14;
 
       const gain = ctx.createGain();
-      gain.gain.value = modeRef.current === 'badmash' ? 1.02 : 1.0;
+      gain.gain.value = 1.0;
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -1121,16 +1111,19 @@ export function useCosmicLive() {
           }
         }
 
-        const speechRate = clampSpeechRate(featuresRef.current.speechRate);
+        const playbackRate = resolveSpeechRateForPlayback(
+          modeRef.current,
+          isLiveRapTurnRef.current,
+        );
         const source = ctx.createBufferSource();
         source.buffer = audioBuffer;
-        source.playbackRate.value = speechRate;
+        source.playbackRate.value = playbackRate;
         source.connect(badmashBassFilterRef.current ?? gainNode);
 
         const now = ctx.currentTime;
         const startAt = Math.max(now + 0.015, nextStartTimeRef.current);
         nextStartTimeRef.current =
-          startAt + computePlaybackDuration(audioBuffer.duration, speechRate);
+          startAt + computePlaybackDuration(audioBuffer.duration, playbackRate);
 
         activeSourcesRef.current.add(source);
         setCosmicState('SPEAKING');
@@ -1576,6 +1569,8 @@ export function useCosmicLive() {
       }
 
       if (msg.type === 'interrupted') {
+        isLiveRapTurnRef.current = false;
+        liveOutputBufferRef.current = '';
         clearAudioQueue('user-interrupted');
         setIsChatResponding(false);
         setCosmicState('LISTENING');
@@ -1584,6 +1579,8 @@ export function useCosmicLive() {
       }
 
       if (msg.type === 'turn_complete') {
+        isLiveRapTurnRef.current = false;
+        liveOutputBufferRef.current = '';
         setIsChatResponding(false);
         if (activeSourcesRef.current.size === 0 && stateRef.current === 'SPEAKING') {
           setCosmicState('LISTENING');
@@ -1592,12 +1589,19 @@ export function useCosmicLive() {
       }
 
       if (msg.type === 'input_transcript' && msg.text) {
+        if (modeRef.current === 'badmash' && isRapRequestText(msg.text)) {
+          isLiveRapTurnRef.current = true;
+        }
         appendTranscript('user', msg.text, 'VOICE');
         return;
       }
 
       if (msg.type === 'output_transcript' && msg.text) {
         setIsChatResponding(false);
+        liveOutputBufferRef.current = `${liveOutputBufferRef.current} ${msg.text}`.trim();
+        if (modeRef.current === 'badmash' && isRapResponseText(liveOutputBufferRef.current)) {
+          isLiveRapTurnRef.current = true;
+        }
         appendTranscript('cosmic', msg.text, 'AI_RESPONSE');
         return;
       }
@@ -2117,6 +2121,11 @@ export function useCosmicLive() {
         clearAudioQueue('manual-speak-button');
       }
 
+      const isRapTurn =
+        speakMode === 'badmash' &&
+        (lastTextPromptWasRapRef.current || isRapResponseText(text));
+      const playbackRate = resolveSpeechRateForPlayback(speakMode, isRapTurn);
+
       const base = resolveHttpBaseUrl(backendUrlRef.current);
       try {
         const idToken = await getCurrentUserIdToken();
@@ -2126,7 +2135,11 @@ export function useCosmicLive() {
         const res = await fetch(`${base}/api/tts`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ text: text.slice(0, 800), mode: speakMode }),
+          body: JSON.stringify({
+            text: text.slice(0, 2200),
+            mode: speakMode,
+            isRap: isRapTurn,
+          }),
         });
         if (!force && !voiceOutputEnabledRef.current) return;
         const { parsed: data } = await safeParseJsonResponse<{
@@ -2148,10 +2161,9 @@ export function useCosmicLive() {
           if (!force && !voiceOutputEnabledRef.current) return;
 
           clearAudioQueue('tts-reply');
-          const speechRate = clampSpeechRate(featuresRef.current.speechRate);
           const source = ctx.createBufferSource();
           source.buffer = audioBuffer;
-          source.playbackRate.value = speechRate;
+          source.playbackRate.value = playbackRate;
           source.connect(badmashBassFilterRef.current ?? gainNode);
 
           activeSourcesRef.current.add(source);
@@ -2192,7 +2204,7 @@ export function useCosmicLive() {
           window.speechSynthesis.cancel();
           const utterance = new SpeechSynthesisUtterance(text);
           utterance.lang = 'hi-IN';
-          utterance.rate = clampSpeechRate(featuresRef.current.speechRate);
+          utterance.rate = playbackRate;
           utterance.onstart = () => {
             if (stateRef.current === 'IDLE') setCosmicState('SPEAKING');
           };
@@ -2250,6 +2262,8 @@ export function useCosmicLive() {
       appendTranscript('user', trimmed, 'TEXT');
 
       const activeModeAtSend = modeRef.current;
+      lastTextPromptWasRapRef.current =
+        activeModeAtSend === 'badmash' && isRapRequestText(trimmed);
       if (activeModeAtSend === 'badmash' && !isPremiumRef.current) {
         recordQuotaDelta({ badmashTextDelta: 1 });
       }

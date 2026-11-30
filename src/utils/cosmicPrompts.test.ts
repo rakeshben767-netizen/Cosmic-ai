@@ -77,7 +77,10 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /Apni aukat mein raha karo bewakoof kahin ke/i);
     assert.match(badmashPrompt, /NEVER say "bare bare", "bare bare scene tight hai", "scene tight hai"/i);
     assert.match(badmashPrompt, /TAPORI WORD PRONUNCIATION & PHONETIC CLARITY/i);
-    assert.match(badmashPrompt, /CLEAR VOICE & CRISP PRONUNCIATION/i);
+    assert.match(badmashPrompt, /CLEAR VOICE & KADAK PRONUNCIATION/i);
+    assert.match(badmashPrompt, /NEVER say "bhiru"/i);
+    assert.match(badmashPrompt, /AT LEAST 100 WORDS/i);
+    assert.match(badmashPrompt, /1\.5x/i);
     assert.match(badmashPrompt, /Sure, I can help you/i);
     assert.match(badmashPrompt, /PERSISTENT CONVERSATION MEMORY/i);
     assert.match(badmashPrompt, /My favorite team is Mumbai Indians/);

@@ -7,8 +7,12 @@ import {
   computeRmsLevel,
   float32ToInt16Pcm,
   int16BytesToFloat32,
+  isRapRequestText,
+  isRapResponseText,
   parsePcmMimeType,
+  RAP_SPEECH_RATE,
   resampleFloat32,
+  resolveSpeechRateForPlayback,
   uint8ToBase64,
 } from './pcmAudio.ts';
 
@@ -75,4 +79,24 @@ test('clampSpeechRate and computePlaybackDuration normalize bounds and chunk tim
   assert.equal(computePlaybackDuration(1.0, 1.25), 0.8);
   assert.equal(computePlaybackDuration(1.0, 0.8), 1.25);
   assert.equal(computePlaybackDuration(0, 1.2), 0);
+});
+
+test('Badmash rap detection enforces 1.5x speed for rap and 1.0x for normal speech', () => {
+  assert.equal(RAP_SPEECH_RATE, 1.5);
+  assert.equal(isRapRequestText('Ek kadak rap suna bhidu'), true);
+  assert.equal(isRapRequestText('rap battle shuru kar'), true);
+  assert.equal(isRapRequestText('aaj gold price kya hai'), false);
+
+  const sampleRap = [
+    'Sun bhidu beat pe aaya apun aaj kadak flow,',
+    'Mumbai ki galiyon mein bajta hai apna hi show,',
+    'Fake flexing band kar yede, mic check pehle kar,',
+    'Bantai ke aage bhidne ka tu dil mein rakhna darr,',
+  ].join('\n');
+  assert.equal(isRapResponseText(sampleRap), true);
+  assert.equal(isRapResponseText('New Delhi hai, saale.'), false);
+
+  assert.equal(resolveSpeechRateForPlayback('badmash', true), 1.5);
+  assert.equal(resolveSpeechRateForPlayback('badmash', false), 1.0);
+  assert.equal(resolveSpeechRateForPlayback('normal', true), 1.0);
 });
