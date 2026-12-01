@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ConfirmationResult } from 'firebase/auth';
 import type { PermissionDisclosureKind } from '../components/PermissionDisclosureModal.tsx';
 import {
   DEFAULT_COSMIC_FEATURES,
@@ -104,7 +103,6 @@ import {
   type SessionEndReason,
 } from '../utils/sessionDuration.ts';
 import {
-  confirmPhoneOtpCode,
   deleteAllUserDataAndAccount,
   deleteConversationFromCloud,
   ensureUserProfile,
@@ -112,9 +110,11 @@ import {
   firebaseAuth,
   getCurrentUserIdToken,
   saveSafetyReportToCloud,
+  sendAccountPasswordReset,
+  signInWithEmailAccount,
   signInWithGoogleAccount,
   signOutFirebaseUser,
-  startPhoneOtpVerification,
+  signUpWithEmailAccount,
   subscribeAuthState,
   syncConversationToCloud,
 } from '../services/firebaseClient.ts';
@@ -178,7 +178,7 @@ interface ServerWsMessage {
 
 const DEFAULT_ANDROID_BACKEND_URL =
   import.meta.env.VITE_BACKEND_URL?.trim() ||
-  'https://cosmic-ai-2.ai.studio';
+  'https://cosmic-ai-production.up.railway.app';
 const BACKEND_STORAGE_KEY = 'cosmic_backend_url';
 const FEATURES_STORAGE_KEY = 'cosmic_features_config';
 const BADMASH_15PLUS_ACK_KEY = 'cosmic_badmash_15plus_ack';
@@ -3541,29 +3541,33 @@ export function useCosmicLive() {
     trackCosmicEvent('cosmic_login', { provider: 'google' });
   }, []);
 
-  const startPhoneOtp = useCallback(
-    async (phoneNumber: string, recaptchaContainerId: string): Promise<ConfirmationResult> => {
-      const { confirmation } = await startPhoneOtpVerification(
-        phoneNumber,
-        recaptchaContainerId,
+  const signUpWithEmail = useCallback(
+    async (displayName: string, email: string, password: string) => {
+      const { profile } = await signUpWithEmailAccount(
+        displayName,
+        email,
+        password,
+        badmash15PlusAcknowledgedRef.current,
       );
-      return confirmation;
+      setUserProfile(profile);
+      trackCosmicEvent('cosmic_signup', { provider: 'email' });
     },
     [],
   );
 
-  const confirmPhoneOtp = useCallback(
-    async (confirmation: ConfirmationResult, otpCode: string) => {
-      const { profile } = await confirmPhoneOtpCode(
-        confirmation,
-        otpCode,
-        badmash15PlusAcknowledgedRef.current,
-      );
-      setUserProfile(profile);
-      trackCosmicEvent('cosmic_login', { provider: 'phone' });
-    },
-    [],
-  );
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
+    const { profile } = await signInWithEmailAccount(
+      email,
+      password,
+      badmash15PlusAcknowledgedRef.current,
+    );
+    setUserProfile(profile);
+    trackCosmicEvent('cosmic_login', { provider: 'email' });
+  }, []);
+
+  const resetEmailPassword = useCallback(async (email: string) => {
+    await sendAccountPasswordReset(email);
+  }, []);
 
   const signOutAccount = useCallback(async () => {
     disconnect();
@@ -3689,8 +3693,9 @@ export function useCosmicLive() {
     confirmPermissionDisclosure,
     dismissPermissionDisclosure,
     signInWithGoogle,
-    startPhoneOtp,
-    confirmPhoneOtp,
+    signUpWithEmail,
+    signInWithEmail,
+    resetEmailPassword,
     signOutAccount,
     deleteAccountAndData,
     updateFeatures,

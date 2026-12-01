@@ -25,6 +25,7 @@ service cloud.firestore {
     function isVerifiedUser() {
       return isSignedIn() && (
         request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password' ||
         request.auth.token.phone_number != null
       );
     }
@@ -64,7 +65,7 @@ service cloud.firestore {
       && isValidOptionalString(data, 'email', 160)
       && isValidOptionalString(data, 'phoneNumber', 32)
       && isValidOptionalString(data, 'photoURL', 512)
-      && data.provider in ['google', 'phone', 'unknown']
+      && data.provider in ['google', 'email', 'phone', 'unknown']
       && data.subscriptionTier in ['free', 'pro']
       && data.ageAcknowledged15Plus is bool
       && data.createdAt is timestamp

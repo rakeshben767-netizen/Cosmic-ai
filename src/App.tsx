@@ -131,8 +131,9 @@ export default function App() {
     confirmPermissionDisclosure,
     dismissPermissionDisclosure,
     signInWithGoogle,
-    startPhoneOtp,
-    confirmPhoneOtp,
+    signUpWithEmail,
+    signInWithEmail,
+    resetEmailPassword,
     signOutAccount,
     deleteAccountAndData,
     updateFeatures,
@@ -361,8 +362,9 @@ export default function App() {
         <AuthGateScreen
           authLoading={authLoading}
           onGoogleSignIn={signInWithGoogle}
-          onStartPhoneOtp={startPhoneOtp}
-          onConfirmPhoneOtp={confirmPhoneOtp}
+          onEmailSignUp={signUpWithEmail}
+          onEmailSignIn={signInWithEmail}
+          onResetPassword={resetEmailPassword}
           onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
           onClearAllData={deleteAccountAndData}
         />
@@ -961,7 +963,7 @@ export default function App() {
         onOpenDeleteAccount={() => setAccountModalOpen(true)}
       />
 
-      {/* Account, Google/Phone Sign-In & Delete Account / Clear Data Modal */}
+      {/* Account, Google/Email Sign-Up & Delete Account / Clear Data Modal */}
       <AccountModal
         open={accountModalOpen}
         userProfile={userProfile}
@@ -972,8 +974,9 @@ export default function App() {
         onClose={() => setAccountModalOpen(false)}
         onOpenSubscription={() => openSubscriptionModal()}
         onGoogleSignIn={signInWithGoogle}
-        onStartPhoneOtp={startPhoneOtp}
-        onConfirmPhoneOtp={confirmPhoneOtp}
+        onEmailSignUp={signUpWithEmail}
+        onEmailSignIn={signInWithEmail}
+        onResetPassword={resetEmailPassword}
         onSignOut={signOutAccount}
         onDeleteAccountAndData={deleteAccountAndData}
       />

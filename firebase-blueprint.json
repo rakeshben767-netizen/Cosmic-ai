@@ -28,7 +28,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["google", "phone", "unknown"]
+          "enum": ["google", "email", "phone", "unknown"]
         },
         "subscriptionTier": {
           "type": "string",

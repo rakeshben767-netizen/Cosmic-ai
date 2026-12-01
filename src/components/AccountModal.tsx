@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { ConfirmationResult } from 'firebase/auth';
 import {
   CheckCircle2,
   Cloud,
   Crown,
   Loader2,
   LogOut,
-  Phone,
+  Mail,
   Trash2,
   UserCheck,
   X,
@@ -23,8 +22,9 @@ interface AccountModalProps {
   onOpenSubscription?: () => void;
   onClose: () => void;
   onGoogleSignIn: () => Promise<void>;
-  onStartPhoneOtp: (phoneNumber: string, recaptchaContainerId: string) => Promise<ConfirmationResult>;
-  onConfirmPhoneOtp: (confirmation: ConfirmationResult, otpCode: string) => Promise<void>;
+  onEmailSignUp: (displayName: string, email: string, password: string) => Promise<void>;
+  onEmailSignIn: (email: string, password: string) => Promise<void>;
+  onResetPassword: (email: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onDeleteAccountAndData: () => Promise<{ ok: boolean; message: string }>;
 }
@@ -39,14 +39,16 @@ export function AccountModal({
   onOpenSubscription,
   onClose,
   onGoogleSignIn,
-  onStartPhoneOtp,
-  onConfirmPhoneOtp,
+  onEmailSignUp,
+  onEmailSignIn,
+  onResetPassword,
   onSignOut,
   onDeleteAccountAndData,
 }: AccountModalProps) {
-  const [phoneInput, setPhoneInput] = useState('+91');
-  const [otpInput, setOtpInput] = useState('');
-  const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmationResult | null>(null);
+  const [authTab, setAuthTab] = useState<'signup' | 'signin'>('signup');
+  const [nameInput, setNameInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -55,7 +57,7 @@ export function AccountModal({
   useEffect(() => {
     if (userProfile) {
       setErrorMsg(null);
-      setPendingConfirmation(null);
+      setPasswordInput('');
     }
   }, [userProfile]);
 
@@ -68,19 +70,26 @@ export function AccountModal({
         ? window.location.hostname
         : 'this domain';
     if (code === 'auth/operation-not-allowed') {
-      return 'Phone Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method (or requires Blaze SMS plan). You can sign in using Google above.';
+      return 'Email/Password sign-up is not enabled yet in Firebase Console -> Authentication -> Sign-in method -> Email/Password.';
     }
-    if (code === 'auth/billing-not-enabled') {
-      return 'Phone SMS OTP requires upgrading Firebase project to Blaze plan in Firebase Console. Use Google Sign-In for instant free login.';
+    if (code === 'auth/email-already-in-use') {
+      return 'An account already exists with this email. Switch to Sign In below or use Google Sign-In.';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Please enter a valid email address.';
+    }
+    if (code === 'auth/weak-password') {
+      return 'Password must be at least 6 characters.';
+    }
+    if (
+      code === 'auth/user-not-found' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/invalid-credential'
+    ) {
+      return 'Incorrect email or password.';
     }
     if (code === 'auth/unauthorized-domain') {
       return `Domain "${currentHost}" is not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
-    }
-    if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
-      return 'Enter a valid phone number with country code, e.g. +919876543210.';
-    }
-    if (code === 'auth/captcha-check-failed') {
-      return 'reCAPTCHA verification could not complete here. Please use Google Sign-In or try again.';
     }
     if (code === 'auth/popup-closed-by-user') {
       return 'Sign-in window was closed before finishing.';
@@ -95,13 +104,10 @@ export function AccountModal({
       return 'Browser storage or third-party cookies are blocked for sign-in. Allow site storage or open COSMIC AI in a standalone tab.';
     }
     if (code === 'auth/network-request-failed') {
-      return 'Network request failed while reaching Google Sign-In. Check your connection and try again.';
+      return 'Network request failed while reaching sign-in. Check your connection and try again.';
     }
     if (code === 'auth/account-exists-with-different-credential') {
       return 'An account already exists with this email using another sign-in method.';
-    }
-    if (code === 'auth/invalid-verification-code') {
-      return 'Invalid OTP code. Check the SMS code and try again.';
     }
     if (code === 'auth/too-many-requests') {
       return 'Too many attempts right now. Please wait a moment before trying again.';
@@ -127,15 +133,20 @@ export function AccountModal({
     }
   };
 
-  const handleSendOtp = async (e: React.FormEvent) => {
+  const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    setBusyAction('send_otp');
+    setBusyAction('email');
     try {
-      const conf = await onStartPhoneOtp(phoneInput, 'cosmic-phone-recaptcha');
-      setPendingConfirmation(conf);
-      setStatusMsg('OTP sent. Enter the verification code below.');
+      if (authTab === 'signup') {
+        await onEmailSignUp(nameInput, emailInput, passwordInput);
+        setStatusMsg('Account created! Cloud sync is active.');
+      } else {
+        await onEmailSignIn(emailInput, passwordInput);
+        setStatusMsg('Signed in cleanly. Cloud sync is active.');
+      }
+      setPasswordInput('');
     } catch (err) {
       setErrorMsg(formatAuthError(err));
     } finally {
@@ -143,17 +154,13 @@ export function AccountModal({
     }
   };
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingConfirmation) return;
+  const handleReset = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
-    setBusyAction('verify_otp');
+    setBusyAction('reset');
     try {
-      await onConfirmPhoneOtp(pendingConfirmation, otpInput);
-      setPendingConfirmation(null);
-      setOtpInput('');
-      setStatusMsg('Phone number verified. Cloud sync active.');
+      await onResetPassword(emailInput);
+      setStatusMsg('Password reset link sent to your email.');
     } catch (err) {
       setErrorMsg(formatAuthError(err));
     } finally {
@@ -197,7 +204,7 @@ export function AccountModal({
                 {userProfile ? 'Account & Cloud Sync' : 'Sign In to COSMIC AI'}
               </h2>
               <p className="font-mono text-[10px] text-slate-400">
-                Google / Phone Login · Data Deletion
+                Google &amp; Email Account · Data Deletion
               </p>
             </div>
           </div>
@@ -316,7 +323,7 @@ export function AccountModal({
             <div className="space-y-3">
               <div className="rounded-xl border border-white/10 bg-[#0b1120] p-3.5">
                 <p className="mb-3 leading-relaxed text-slate-300">
-                  Sign in with Google or your mobile number to back up chats across devices and keep
+                  Sign up with Email or continue with Google to back up chats across devices and keep
                   your COSMIC AI profile synced.
                 </p>
 
@@ -354,62 +361,86 @@ export function AccountModal({
               </div>
 
               <div className="rounded-xl border border-white/10 bg-[#0b1120] p-3.5">
-                <div className="mb-2 flex items-center gap-1.5 font-semibold text-slate-200">
-                  <Phone className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Phone Number Login</span>
-                </div>
-
-                {!pendingConfirmation ? (
-                  <form onSubmit={(e) => void handleSendOtp(e)} className="flex gap-2">
-                    <input
-                      type="tel"
-                      value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
-                      placeholder="+919876543210"
-                      aria-label="Phone number with country code"
-                      className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busyAction !== null}
-                      className="shrink-0 rounded-xl border border-sky-400/50 bg-sky-500/20 px-3.5 py-2 font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-60"
-                    >
-                      {busyAction === 'send_otp' ? 'Sending...' : 'Send OTP'}
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-2">
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value)}
-                        placeholder="Enter 6-digit OTP"
-                        aria-label="SMS verification code"
-                        className="min-w-0 flex-1 rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={busyAction !== null}
-                        className="shrink-0 rounded-xl bg-sky-500 px-3.5 py-2 font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
-                      >
-                        {busyAction === 'verify_otp' ? 'Verifying...' : 'Verify'}
-                      </button>
-                    </div>
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-200">
+                    <Mail className="h-3.5 w-3.5 text-sky-400" />
+                    <span>{authTab === 'signup' ? 'Create Account' : 'Email Sign In'}</span>
+                  </div>
+                  <div className="flex gap-1 text-[11px]">
                     <button
                       type="button"
-                      onClick={() => {
-                        setPendingConfirmation(null);
-                        setOtpInput('');
-                      }}
-                      className="text-[11px] text-slate-400 hover:text-white"
+                      onClick={() => setAuthTab('signup')}
+                      className={`rounded-md px-2 py-1 font-medium ${
+                        authTab === 'signup' ? 'bg-sky-500/25 text-sky-100' : 'text-slate-400 hover:text-white'
+                      }`}
                     >
-                      Change phone number
+                      Sign Up
                     </button>
-                  </form>
-                )}
-                <div id="cosmic-phone-recaptcha" />
+                    <button
+                      type="button"
+                      onClick={() => setAuthTab('signin')}
+                      className={`rounded-md px-2 py-1 font-medium ${
+                        authTab === 'signin' ? 'bg-sky-500/25 text-sky-100' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-2">
+                  {authTab === 'signup' && (
+                    <input
+                      type="text"
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="Your Name"
+                      aria-label="Full Name"
+                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+                    />
+                  )}
+                  <input
+                    type="email"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="Email address"
+                    aria-label="Email address"
+                    className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder={authTab === 'signup' ? 'Create password (6+ chars)' : 'Password'}
+                    aria-label="Password"
+                    className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyAction !== null}
+                    className="w-full rounded-xl border border-sky-400/50 bg-sky-500/20 px-3.5 py-2 font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-60"
+                  >
+                    {busyAction === 'email'
+                      ? authTab === 'signup'
+                        ? 'Creating Account...'
+                        : 'Signing In...'
+                      : authTab === 'signup'
+                        ? 'Create Account'
+                        : 'Sign In'}
+                  </button>
+                  {authTab === 'signin' && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleReset()}
+                        className="text-[11px] text-sky-300 hover:text-sky-200 disabled:opacity-60"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                  )}
+                </form>
               </div>
             </div>
           )}

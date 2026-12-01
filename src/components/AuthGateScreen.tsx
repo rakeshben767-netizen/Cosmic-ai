@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import type { ConfirmationResult } from 'firebase/auth';
 import {
   CheckCircle2,
+  Eye,
+  EyeOff,
   Flame,
   Loader2,
-  Phone,
+  Mail,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -13,8 +14,9 @@ import {
 interface AuthGateScreenProps {
   authLoading: boolean;
   onGoogleSignIn: () => Promise<void>;
-  onStartPhoneOtp: (phoneNumber: string, recaptchaContainerId: string) => Promise<ConfirmationResult>;
-  onConfirmPhoneOtp: (confirmation: ConfirmationResult, otpCode: string) => Promise<void>;
+  onEmailSignUp: (displayName: string, email: string, password: string) => Promise<void>;
+  onEmailSignIn: (email: string, password: string) => Promise<void>;
+  onResetPassword: (email: string) => Promise<void>;
   onOpenPrivacyPolicy: () => void;
   onClearAllData: () => Promise<{ ok: boolean; message: string }>;
 }
@@ -26,19 +28,26 @@ function formatGateAuthError(err: unknown): string {
       ? window.location.hostname
       : 'this domain';
   if (code === 'auth/operation-not-allowed') {
-    return 'Phone Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method (or requires Blaze SMS plan). You can sign in directly using Continue with Google above.';
+    return 'Email/Password sign-up is not enabled yet in Firebase Console -> Authentication -> Sign-in method -> Email/Password.';
   }
-  if (code === 'auth/billing-not-enabled') {
-    return 'Phone SMS OTP requires upgrading Firebase project to Blaze plan in Firebase Console. Use Continue with Google above for instant free sign-in.';
+  if (code === 'auth/email-already-in-use') {
+    return 'An account already exists with this email. Switch to Sign In below or use Continue with Google.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 6 characters.';
+  }
+  if (
+    code === 'auth/user-not-found' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/invalid-credential'
+  ) {
+    return 'Incorrect email or password. Double-check your details or switch to Create Account.';
   }
   if (code === 'auth/unauthorized-domain') {
     return `Domain "${currentHost}" is not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
-  }
-  if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
-    return 'Enter a valid phone number with country code, e.g. +919876543210.';
-  }
-  if (code === 'auth/captcha-check-failed') {
-    return 'reCAPTCHA verification could not complete here. Please try Continue with Google or open in Chrome.';
   }
   if (code === 'auth/popup-closed-by-user') {
     return 'Sign-in window was closed before finishing.';
@@ -55,9 +64,6 @@ function formatGateAuthError(err: unknown): string {
   if (code === 'auth/network-request-failed') {
     return 'Network error while connecting to sign-in. Check your internet and try again.';
   }
-  if (code === 'auth/invalid-verification-code') {
-    return 'Invalid OTP code. Please check the SMS code and try again.';
-  }
   if (code === 'auth/too-many-requests') {
     return 'Too many attempts right now. Wait a few moments and try again.';
   }
@@ -71,15 +77,18 @@ function formatGateAuthError(err: unknown): string {
 export function AuthGateScreen({
   authLoading,
   onGoogleSignIn,
-  onStartPhoneOtp,
-  onConfirmPhoneOtp,
+  onEmailSignUp,
+  onEmailSignIn,
+  onResetPassword,
   onOpenPrivacyPolicy,
   onClearAllData,
 }: AuthGateScreenProps) {
-  const [phoneInput, setPhoneInput] = useState('+91');
-  const [otpInput, setOtpInput] = useState('');
-  const [pendingConfirmation, setPendingConfirmation] = useState<ConfirmationResult | null>(null);
-  const [busyAction, setBusyAction] = useState<'google' | 'send_otp' | 'verify_otp' | 'clear' | null>(null);
+  const [authTab, setAuthTab] = useState<'signup' | 'signin'>('signup');
+  const [nameInput, setNameInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [busyAction, setBusyAction] = useState<'google' | 'email' | 'reset' | 'clear' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -115,15 +124,17 @@ export function AuthGateScreen({
     }
   };
 
-  const handleSendOtp = async (e: React.FormEvent) => {
+  const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    setBusyAction('send_otp');
+    setBusyAction('email');
     try {
-      const confirmation = await onStartPhoneOtp(phoneInput, 'cosmic-auth-gate-recaptcha');
-      setPendingConfirmation(confirmation);
-      setStatusMsg('OTP sent via SMS. Enter the 6-digit code below.');
+      if (authTab === 'signup') {
+        await onEmailSignUp(nameInput, emailInput, passwordInput);
+      } else {
+        await onEmailSignIn(emailInput, passwordInput);
+      }
     } catch (err) {
       setErrorMsg(formatGateAuthError(err));
     } finally {
@@ -131,16 +142,13 @@ export function AuthGateScreen({
     }
   };
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingConfirmation) return;
+  const handleReset = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
-    setBusyAction('verify_otp');
+    setBusyAction('reset');
     try {
-      await onConfirmPhoneOtp(pendingConfirmation, otpInput);
-      setPendingConfirmation(null);
-      setOtpInput('');
+      await onResetPassword(emailInput);
+      setStatusMsg('Password reset link sent to your email.');
     } catch (err) {
       setErrorMsg(formatGateAuthError(err));
     } finally {
@@ -166,7 +174,6 @@ export function AuthGateScreen({
       data-testid="auth-gate-screen"
       className="relative flex min-h-[100dvh] w-screen items-center justify-center overflow-y-auto bg-[#060913] px-4 py-8 text-slate-100"
     >
-      {/* Subtle Cosmic Horizon Glow */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_50%_18%,rgba(56,189,248,0.16),transparent_55%),radial-gradient(circle_at_80%_82%,rgba(168,85,247,0.14),transparent_50%)]"
@@ -192,7 +199,7 @@ export function AuthGateScreen({
           </div>
 
           <p className="max-w-md text-sm leading-relaxed text-slate-300">
-            Sign in or create your account to unlock Normal Mode, Badmash Mode (15+), 3D Cosmic Ball
+            Create your account or sign in to unlock Normal Mode, Badmash Mode (15+), 3D Cosmic Ball
             live voice, and synced text &amp; voice history across devices.
           </p>
 
@@ -219,14 +226,14 @@ export function AuthGateScreen({
           </div>
         </section>
 
-        {/* Right Sign-In & Sign-Up Card */}
+        {/* Right Sign-Up & Sign-In Card */}
         <section className="rounded-2xl border border-white/14 bg-[#0d1323]/95 p-5 shadow-2xl backdrop-blur-xl sm:p-6 lg:col-span-6">
           <div className="mb-4 border-b border-white/10 pb-3">
             <h2 className="font-display text-base font-bold text-white">
-              Sign In or Create Account
+              Sign Up or Sign In
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Account sign-in is required before opening COSMIC AI.
+              Account sign-up / login is required before opening COSMIC AI.
             </p>
           </div>
 
@@ -284,67 +291,121 @@ export function AuthGateScreen({
             <span className="h-px flex-1 bg-white/10" />
           </div>
 
-          {/* Phone Number Sign-In / Sign-Up */}
+          {/* Email Sign-Up / Sign-In Panel */}
           <div className="rounded-xl border border-white/10 bg-[#090e1a] p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-              <Phone className="h-3.5 w-3.5 text-sky-400" />
-              <span>Mobile Number Sign Up / Login</span>
+            <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-white/10 bg-black/40 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('signup');
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                }}
+                data-testid="auth-tab-signup"
+                className={`min-h-[36px] rounded-md font-semibold transition-colors ${
+                  authTab === 'signup'
+                    ? 'bg-sky-500/25 text-sky-100'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab('signin');
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                }}
+                data-testid="auth-tab-signin"
+                className={`min-h-[36px] rounded-md font-semibold transition-colors ${
+                  authTab === 'signin'
+                    ? 'bg-sky-500/25 text-sky-100'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Sign In
+              </button>
             </div>
 
-            {!pendingConfirmation ? (
-              <form onSubmit={(e) => void handleSendOtp(e)} className="flex flex-col gap-2 sm:flex-row">
+            <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-2.5">
+              {authTab === 'signup' && (
                 <input
-                  type="tel"
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="+919876543210"
-                  aria-label="Phone number with country code"
-                  className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-white/15 bg-black/45 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+                  type="text"
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="Your Name (e.g. Rakesh)"
+                  aria-label="Full Name"
+                  autoComplete="name"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-black/45 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+                />
+              )}
+
+              <input
+                type="email"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="Email address (you@gmail.com)"
+                aria-label="Email address"
+                autoComplete="email"
+                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-black/45 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
+              />
+
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder={authTab === 'signup' ? 'Create password (6+ chars)' : 'Enter password'}
+                  aria-label="Password"
+                  autoComplete={authTab === 'signup' ? 'new-password' : 'current-password'}
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-black/45 pr-10 pl-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
                 />
                 <button
-                  type="submit"
-                  disabled={busyAction !== null}
-                  className="min-h-[44px] shrink-0 rounded-xl border border-sky-400/50 bg-sky-500/20 px-4 text-xs font-bold text-sky-100 transition-colors hover:bg-sky-500/30 disabled:opacity-60"
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
                 >
-                  {busyAction === 'send_otp' ? 'Sending...' : 'Send OTP'}
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
-              </form>
-            ) : (
-              <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-2">
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value)}
-                    placeholder="Enter 6-digit OTP"
-                    aria-label="SMS verification code"
-                    className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-white/15 bg-black/45 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"
-                  />
+              </div>
+
+              <button
+                type="submit"
+                disabled={busyAction !== null}
+                data-testid="auth-email-submit"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/20 px-4 text-xs font-bold text-sky-100 transition-colors hover:bg-sky-500/30 disabled:opacity-60"
+              >
+                {busyAction === 'email' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Mail className="h-4 w-4 text-sky-300" />
+                )}
+                <span>
+                  {busyAction === 'email'
+                    ? authTab === 'signup'
+                      ? 'Creating Account...'
+                      : 'Signing In...'
+                    : authTab === 'signup'
+                      ? 'Sign Up with Email'
+                      : 'Sign In with Email'}
+                </span>
+              </button>
+
+              {authTab === 'signin' && (
+                <div className="flex justify-end">
                   <button
-                    type="submit"
+                    type="button"
                     disabled={busyAction !== null}
-                    className="min-h-[44px] shrink-0 rounded-xl bg-sky-500 px-4 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+                    onClick={() => void handleReset()}
+                    className="text-[11px] text-sky-300 hover:text-sky-200 disabled:opacity-60"
                   >
-                    {busyAction === 'verify_otp' ? 'Verifying...' : 'Verify OTP'}
+                    {busyAction === 'reset' ? 'Sending reset link...' : 'Forgot password?'}
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingConfirmation(null);
-                    setOtpInput('');
-                  }}
-                  className="text-xs text-slate-400 hover:text-white"
-                >
-                  Use another phone number
-                </button>
-              </form>
-            )}
-            <div id="cosmic-auth-gate-recaptcha" />
-            <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
-              Google Sign-In works immediately on Firebase free plan. Phone SMS OTP requires enabling Phone provider (Blaze plan) in Firebase Console.
-            </p>
+              )}
+            </form>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 text-[11px] text-slate-400">

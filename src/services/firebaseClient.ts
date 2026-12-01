@@ -3,18 +3,19 @@ import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
   browserSessionPersistence,
+  createUserWithEmailAndPassword,
   deleteUser,
   getAuth,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   initializeAuth,
   onAuthStateChanged,
-  RecaptchaVerifier,
-  signInWithPhoneNumber,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type Auth,
-  type ConfirmationResult,
   type PopupRedirectResolver,
   type User,
 } from 'firebase/auth';
@@ -142,9 +143,10 @@ async function testFirestoreConnectionOnBoot(): Promise<void> {
 
 void testFirestoreConnectionOnBoot();
 
-function detectProvider(user: User): 'google' | 'phone' | 'unknown' {
+function detectProvider(user: User): 'google' | 'email' | 'phone' | 'unknown' {
   const ids = user.providerData.map((p) => p.providerId);
   if (ids.includes('google.com')) return 'google';
+  if (ids.includes('password')) return 'email';
   if (ids.includes('phone') || user.phoneNumber) return 'phone';
   return 'unknown';
 }
@@ -283,62 +285,58 @@ export async function signInWithGoogleAccount(
   }
 }
 
-let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
-
-export async function startPhoneOtpVerification(
-  rawPhoneNumber: string,
-  recaptchaContainerId: string,
-): Promise<{ confirmation: ConfirmationResult; verifier: RecaptchaVerifier }> {
-  const cleaned = rawPhoneNumber.trim().replace(/[\s\-().]/g, '');
-  if (!/^\+[0-9]{8,15}$/.test(cleaned)) {
-    throw new Error('Enter phone number with country code, e.g. +919876543210.');
-  }
-  if (activeRecaptchaVerifier) {
-    try {
-      activeRecaptchaVerifier.clear();
-    } catch {
-      // ignore cleanup error
-    }
-    activeRecaptchaVerifier = null;
-  }
-  if (typeof document !== 'undefined') {
-    const container = document.getElementById(recaptchaContainerId);
-    if (container) {
-      container.innerHTML = '';
-    }
-  }
-  const verifier = new RecaptchaVerifier(firebaseAuth, recaptchaContainerId, {
-    size: 'invisible',
-  });
-  activeRecaptchaVerifier = verifier;
-  try {
-    const confirmation = await signInWithPhoneNumber(firebaseAuth, cleaned, verifier);
-    return { confirmation, verifier };
-  } catch (err) {
-    try {
-      verifier.clear();
-    } catch {
-      // ignore
-    }
-    if (activeRecaptchaVerifier === verifier) {
-      activeRecaptchaVerifier = null;
-    }
-    throw err;
-  }
-}
-
-export async function confirmPhoneOtpCode(
-  confirmation: ConfirmationResult,
-  otpCode: string,
+export async function signUpWithEmailAccount(
+  rawDisplayName: string,
+  rawEmail: string,
+  password: string,
   ageAcknowledged15Plus = false,
 ): Promise<{ user: User; profile: CosmicUserProfile }> {
-  const code = otpCode.trim();
-  if (!/^[0-9]{4,8}$/.test(code)) {
-    throw new Error('Enter the 6-digit verification code sent via SMS.');
+  const displayName = rawDisplayName.trim();
+  const email = rawEmail.trim();
+  if (displayName.length < 2) {
+    throw new Error('Please enter your name (at least 2 characters).');
   }
-  const cred = await confirmation.confirm(code);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+
+  await firebaseAuth.authStateReady();
+  const cred = await createUserWithEmailAndPassword(firebaseAuth, email, password);
+  await updateProfile(cred.user, { displayName: displayName.slice(0, 60) });
+  await cred.user.reload().catch(() => {});
+  const current = firebaseAuth.currentUser ?? cred.user;
+  const profile = await ensureUserProfile(current, ageAcknowledged15Plus);
+  return { user: current, profile };
+}
+
+export async function signInWithEmailAccount(
+  rawEmail: string,
+  password: string,
+  ageAcknowledged15Plus = false,
+): Promise<{ user: User; profile: CosmicUserProfile }> {
+  const email = rawEmail.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (!password) {
+    throw new Error('Please enter your password.');
+  }
+
+  await firebaseAuth.authStateReady();
+  const cred = await signInWithEmailAndPassword(firebaseAuth, email, password);
   const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
   return { user: cred.user, profile };
+}
+
+export async function sendAccountPasswordReset(rawEmail: string): Promise<void> {
+  const email = rawEmail.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Enter your email address first to receive a password reset link.');
+  }
+  await sendPasswordResetEmail(firebaseAuth, email);
 }
 
 export async function signOutFirebaseUser(): Promise<void> {

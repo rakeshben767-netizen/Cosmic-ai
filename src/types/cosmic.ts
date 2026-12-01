@@ -62,7 +62,7 @@ export interface CosmicUserProfile {
   email: string | null;
   phoneNumber: string | null;
   photoURL: string | null;
-  provider: 'google' | 'phone' | 'unknown';
+  provider: 'google' | 'email' | 'phone' | 'unknown';
   subscriptionTier: 'free' | 'pro';
   ageAcknowledged15Plus: boolean;
 }
