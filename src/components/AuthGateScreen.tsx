@@ -13,7 +13,6 @@ import {
 
 interface AuthGateScreenProps {
   authLoading: boolean;
-  onGoogleSignIn: () => Promise<void>;
   onEmailSignUp: (displayName: string, email: string, password: string) => Promise<void>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
@@ -76,7 +75,6 @@ function formatGateAuthError(err: unknown): string {
 
 export function AuthGateScreen({
   authLoading,
-  onGoogleSignIn,
   onEmailSignUp,
   onEmailSignIn,
   onResetPassword,
@@ -88,7 +86,7 @@ export function AuthGateScreen({
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [busyAction, setBusyAction] = useState<'google' | 'email' | 'reset' | 'clear' | null>(null);
+  const [busyAction, setBusyAction] = useState<'email' | 'reset' | 'clear' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -110,19 +108,6 @@ export function AuthGateScreen({
       </div>
     );
   }
-
-  const handleGoogle = async () => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setBusyAction('google');
-    try {
-      await onGoogleSignIn();
-    } catch (err) {
-      setErrorMsg(formatGateAuthError(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -237,17 +222,8 @@ export function AuthGateScreen({
           </div>
         </section>
 
-        {/* Right Sign-Up & Sign-In Card */}
+        {/* Right Create Account & Sign In Card */}
         <section className="rounded-2xl border border-white/14 bg-[#0d1323]/95 p-4 shadow-2xl backdrop-blur-xl sm:p-6 lg:col-span-6">
-          <div className="mb-3 border-b border-white/10 pb-2.5 sm:mb-4 sm:pb-3">
-            <h2 className="font-display text-base font-bold text-white">
-              Sign Up or Sign In
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Account sign-up / login is required before opening COSMIC AI.
-            </p>
-          </div>
-
           {statusMsg && (
             <div className="mb-3 flex items-start gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-100">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
@@ -263,44 +239,6 @@ export function AuthGateScreen({
               {errorMsg}
             </div>
           )}
-
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => void handleGoogle()}
-            data-testid="auth-gate-google-button"
-            className="flex min-h-[46px] w-full items-center justify-center gap-2.5 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-slate-950 shadow-lg transition-colors hover:bg-slate-100 disabled:opacity-60"
-          >
-            {busyAction === 'google' ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                />
-              </svg>
-            )}
-            <span>Continue with Google</span>
-          </button>
-
-          <div className="my-4 flex items-center gap-3 text-[11px] font-mono text-slate-500 uppercase">
-            <span className="h-px flex-1 bg-white/10" />
-            <span>OR</span>
-            <span className="h-px flex-1 bg-white/10" />
-          </div>
 
           {/* Email Sign-Up / Sign-In Panel */}
           <div className="rounded-xl border border-white/10 bg-[#090e1a] p-3.5">

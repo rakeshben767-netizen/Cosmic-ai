@@ -130,7 +130,6 @@ export default function App() {
     requestPermissionWithDisclosure,
     confirmPermissionDisclosure,
     dismissPermissionDisclosure,
-    signInWithGoogle,
     signUpWithEmail,
     signInWithEmail,
     resetEmailPassword,
@@ -361,7 +360,6 @@ export default function App() {
       <>
         <AuthGateScreen
           authLoading={authLoading}
-          onGoogleSignIn={signInWithGoogle}
           onEmailSignUp={signUpWithEmail}
           onEmailSignIn={signInWithEmail}
           onResetPassword={resetEmailPassword}
@@ -577,7 +575,7 @@ export default function App() {
                   }}
                   data-testid="header-signin-button"
                   aria-label={userProfile ? `Account ${userProfile.displayName}` : 'Sign In'}
-                  title={userProfile ? `${userProfile.displayName} (Synced)` : 'Sign In with Google or Email'}
+                  title={userProfile ? `${userProfile.displayName} (Synced)` : 'Sign In with Email'}
                   className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 ${
                     userProfile
                       ? 'border-emerald-400/40 bg-emerald-500/12 px-2 text-emerald-100 hover:border-emerald-300/60'
@@ -973,7 +971,6 @@ export default function App() {
         syncingCloud={syncingCloud}
         onClose={() => setAccountModalOpen(false)}
         onOpenSubscription={() => openSubscriptionModal()}
-        onGoogleSignIn={signInWithGoogle}
         onEmailSignUp={signUpWithEmail}
         onEmailSignIn={signInWithEmail}
         onResetPassword={resetEmailPassword}
