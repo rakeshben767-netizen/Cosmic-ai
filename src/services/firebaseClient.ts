@@ -347,24 +347,29 @@ export async function signInWithGoogleAccount(
       return { user: cred.user, profile };
     }
 
+    const bridge = getCosmicNativeBridge();
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     const resolver = ResilientPopupRedirectResolver ?? browserPopupRedirectResolver;
     try {
       const cred = await signInWithPopup(firebaseAuth, provider, resolver);
+      void bridge?.notifyAuthComplete?.().catch(() => {});
       const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
       return { user: cred.user, profile };
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        await firebaseAuth.authStateReady();
-        if (firebaseAuth.currentUser) {
-          const profile = await ensureUserProfile(
-            firebaseAuth.currentUser,
-            ageAcknowledged15Plus,
-          );
-          return { user: firebaseAuth.currentUser, profile };
+        for (let attempt = 0; attempt < 8; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          await firebaseAuth.authStateReady();
+          if (firebaseAuth.currentUser) {
+            void bridge?.notifyAuthComplete?.().catch(() => {});
+            const profile = await ensureUserProfile(
+              firebaseAuth.currentUser,
+              ageAcknowledged15Plus,
+            );
+            return { user: firebaseAuth.currentUser, profile };
+          }
         }
       }
       throw err;

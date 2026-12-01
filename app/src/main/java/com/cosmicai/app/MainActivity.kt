@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var authPopupDialog: Dialog? = null
     private var authPopupWebView: WebView? = null
+    private var pendingPopupDismissRunnable: Runnable? = null
     private var isActivityResumed: Boolean = false
     private val pendingSnackbarMessages = ArrayDeque<String>()
 
@@ -250,13 +251,13 @@ class MainActivity : AppCompatActivity() {
                             if (scheme == "https" || scheme == "http") {
                                 return false
                             }
-                            return super.shouldOverrideUrlLoading(popupView, request)
+                            return true
                         }
                     }
                     webChromeClient = object : WebChromeClient() {
                         override fun onCloseWindow(window: WebView?) {
                             CookieManager.getInstance().flush()
-                            dismissAuthPopup()
+                            scheduleAuthPopupDismiss()
                         }
                     }
                 }
@@ -347,7 +348,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onCloseWindow(window: WebView?) {
-                dismissAuthPopup()
+                scheduleAuthPopupDismiss()
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -546,8 +547,8 @@ class MainActivity : AppCompatActivity() {
                     dispatchNativeGoogleResult(
                         JSONObject().apply {
                             put("ok", false)
-                            put("cancelled", true)
-                            put("message", e.message ?: "Google Sign-In was cancelled.")
+                            put("fallbackToWebPopup", true)
+                            put("message", e.message ?: "Google Sign-In fallback to in-app window.")
                         }
                     )
                 } catch (e: GoogleIdTokenParsingException) {
@@ -607,8 +608,24 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun dismissAuthPopup() {
+    private fun scheduleAuthPopupDismiss() {
         runOnUiThread {
+            pendingPopupDismissRunnable?.let { rootContainer.removeCallbacks(it) }
+            try {
+                authPopupDialog?.hide()
+            } catch (_: Exception) {
+                // ignore
+            }
+            val runnable = Runnable { dismissAuthPopup() }
+            pendingPopupDismissRunnable = runnable
+            rootContainer.postDelayed(runnable, 1500L)
+        }
+    }
+
+    fun dismissAuthPopup() {
+        runOnUiThread {
+            pendingPopupDismissRunnable?.let { rootContainer.removeCallbacks(it) }
+            pendingPopupDismissRunnable = null
             CookieManager.getInstance().flush()
             try {
                 authPopupDialog?.dismiss()

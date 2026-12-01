@@ -345,7 +345,7 @@ export function AuthGateScreen({
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="Your Name (e.g. Rakesh)"
+                  placeholder="Your Name (e.g. Ramesh)"
                   aria-label="Full Name"
                   autoComplete="name"
                   className="min-h-[44px] w-full rounded-xl border border-white/15 bg-black/45 px-3 text-sm text-white placeholder:text-slate-500 focus:border-sky-400/60 focus:outline-none"

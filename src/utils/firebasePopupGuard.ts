@@ -52,9 +52,9 @@ export function patchPopupConsumer(consumer: PopupConsumerLike): void {
 
   consumer.reject = (err: unknown) => {
     const code = (err as { code?: string } | null)?.code;
-    // If OAuth authEvent already arrived and is exchanging credentials with Identity Toolkit,
+    // Once OAuth authEvent has started exchanging credentials with Identity Toolkit,
     // ignore late pollUserCancellation rejections triggered by the popup closing itself.
-    if (authEventProcessing && code === 'auth/popup-closed-by-user') {
+    if ((authEventStarted || authEventProcessing) && code === 'auth/popup-closed-by-user') {
       return;
     }
     clearPollTimer();

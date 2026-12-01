@@ -415,4 +415,10 @@ class CosmicNativeBridge(private val context: Context) {
             extra = mapOf("dispatched" to true)
         )
     }
+
+    @JavascriptInterface
+    fun notifyAuthComplete(): String {
+        (context as? MainActivity)?.dismissAuthPopup()
+        return jsonResult(true, "Auth popup closed cleanly.")
+    }
 }

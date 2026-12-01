@@ -49,6 +49,12 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Restore cached debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ./debug.keystore
+          key: cosmicai-debug-keystore-v1
+
       - name: Create temporary debug keystore
         run: |
           if [ ! -f "./debug.keystore" ]; then

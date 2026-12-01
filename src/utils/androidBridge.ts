@@ -34,6 +34,7 @@ export interface CosmicNativeBridge {
   queryActiveSubscriptions?: () => Promise<NativeActionResponse>;
   copyToClipboard?: (text: string) => Promise<NativeActionResponse>;
   signInWithGoogleNative?: (webClientId: string) => Promise<NativeActionResponse>;
+  notifyAuthComplete?: () => Promise<NativeActionResponse>;
 }
 
 interface RawAndroidWebViewBridge {
@@ -52,6 +53,7 @@ interface RawAndroidWebViewBridge {
   queryActiveSubscriptions?: () => string;
   copyToClipboard?: (text: string) => string;
   signInWithGoogleNative?: (webClientId: string) => string;
+  notifyAuthComplete?: () => string;
 }
 
 interface RawCapacitorWindow {
@@ -203,6 +205,14 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
             return safeParseBridgeJson(
               webViewBridge.signInWithGoogleNative!(webClientId),
               'signInWithGoogleNative',
+            );
+          }
+        : undefined,
+      notifyAuthComplete: webViewBridge.notifyAuthComplete
+        ? async () => {
+            return safeParseBridgeJson(
+              webViewBridge.notifyAuthComplete!(),
+              'notifyAuthComplete',
             );
           }
         : undefined,
