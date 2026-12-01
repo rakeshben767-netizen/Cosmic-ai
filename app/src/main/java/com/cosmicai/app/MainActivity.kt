@@ -6,8 +6,10 @@ import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -18,7 +20,10 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -28,11 +33,19 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.cosmicai.ads.UnityAdsManager
 import com.cosmicai.billing.PlayBillingManager
 import com.cosmicai.bridge.CosmicNativeBridge
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -66,11 +79,18 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
+        applyFullScreenMode()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val assetLoader = WebViewAssetLoader.Builder()
@@ -122,7 +142,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0c1220"))
+            setBackgroundColor(Color.parseColor("#060913"))
             addView(
                 webView,
                 FrameLayout.LayoutParams(
@@ -132,11 +152,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val bars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            val cutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                cutout.left,
+                cutout.top,
+                cutout.right,
+                maxOf(cutout.bottom, ime.bottom)
             )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            WindowInsetsCompat.CONSUMED
+            windowInsets
         }
         setContentView(rootContainer)
 
@@ -192,18 +216,31 @@ class MainActivity : AppCompatActivity() {
                 dismissAuthPopup()
 
                 val popup = WebView(this@MainActivity).apply {
+                    setBackgroundColor(Color.parseColor("#060913"))
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         databaseEnabled = true
                         javaScriptCanOpenWindowsAutomatically = true
                         setSupportMultipleWindows(false)
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        setSupportZoom(true)
+                        builtInZoomControls = true
+                        displayZoomControls = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        userAgentString = userAgentString.replace("; wv", "")
+                        userAgentString = userAgentString
+                            .replace("; wv", "")
+                            .replace(Regex("""Version/\d+(?:\.\d+)?\s*"""), "")
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(popupView: WebView?, url: String?) {
+                            super.onPageFinished(popupView, url)
+                            CookieManager.getInstance().flush()
+                        }
+
                         override fun shouldOverrideUrlLoading(
                             popupView: WebView?,
                             request: WebResourceRequest?
@@ -218,9 +255,68 @@ class MainActivity : AppCompatActivity() {
                     }
                     webChromeClient = object : WebChromeClient() {
                         override fun onCloseWindow(window: WebView?) {
+                            CookieManager.getInstance().flush()
                             dismissAuthPopup()
                         }
                     }
+                }
+
+                val popupTopBar = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor("#0b1120"))
+                    val padH = (16 * resources.displayMetrics.density).toInt()
+                    val padV = (10 * resources.displayMetrics.density).toInt()
+                    setPadding(padH, padV, padH, padV)
+
+                    val titleView = TextView(this@MainActivity).apply {
+                        text = "Sign in with Google"
+                        setTextColor(Color.WHITE)
+                        textSize = 14f
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f
+                        )
+                    }
+                    val closeBtn = Button(this@MainActivity).apply {
+                        text = "Close"
+                        isAllCaps = false
+                        setTextColor(Color.parseColor("#38bdf8"))
+                        setBackgroundColor(Color.TRANSPARENT)
+                        setOnClickListener { dismissAuthPopup() }
+                    }
+                    addView(titleView)
+                    addView(closeBtn)
+                }
+
+                val popupRoot = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.parseColor("#060913"))
+                    addView(
+                        popupTopBar,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    )
+                    addView(
+                        popup,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            0,
+                            1f
+                        )
+                    )
+                }
+                ViewCompat.setOnApplyWindowInsetsListener(popupRoot) { v, insets ->
+                    val sys = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or
+                            WindowInsetsCompat.Type.displayCutout() or
+                            WindowInsetsCompat.Type.ime()
+                    )
+                    v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+                    WindowInsetsCompat.CONSUMED
                 }
 
                 val dialog = Dialog(
@@ -228,13 +324,14 @@ class MainActivity : AppCompatActivity() {
                     android.R.style.Theme_Material_NoActionBar_Fullscreen
                 ).apply {
                     setContentView(
-                        popup,
+                        popupRoot,
                         ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                     )
                     setOnDismissListener {
+                        CookieManager.getInstance().flush()
                         authPopupWebView?.destroy()
                         authPopupWebView = null
                         authPopupDialog = null
@@ -379,9 +476,123 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun applyFullScreenMode() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyFullScreenMode()
+        }
+    }
+
+    fun startNativeGoogleSignIn(webClientId: String?) {
+        val resolvedClientId = webClientId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: getString(R.string.default_web_client_id)
+        if (resolvedClientId.isEmpty()) {
+            dispatchNativeGoogleResult(
+                JSONObject().apply {
+                    put("ok", false)
+                    put("fallbackToWebPopup", true)
+                    put("message", "Missing Google Web Client ID.")
+                }
+            )
+            return
+        }
+
+        runOnUiThread {
+            lifecycleScope.launch {
+                try {
+                    val credentialManager = CredentialManager.create(this@MainActivity)
+                    val googleOption = GetSignInWithGoogleOption.Builder(resolvedClientId)
+                        .build()
+                    val request = GetCredentialRequest.Builder()
+                        .addCredentialOption(googleOption)
+                        .build()
+                    val result = credentialManager.getCredential(
+                        context = this@MainActivity,
+                        request = request
+                    )
+                    val credential = result.credential
+                    if (credential is CustomCredential &&
+                        credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                    ) {
+                        val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+                        dispatchNativeGoogleResult(
+                            JSONObject().apply {
+                                put("ok", true)
+                                put("idToken", googleCred.idToken)
+                                put("email", googleCred.id)
+                                put("displayName", googleCred.displayName ?: "")
+                            }
+                        )
+                    } else {
+                        dispatchNativeGoogleResult(
+                            JSONObject().apply {
+                                put("ok", false)
+                                put("fallbackToWebPopup", true)
+                                put("message", "Unsupported credential type returned.")
+                            }
+                        )
+                    }
+                } catch (e: GetCredentialCancellationException) {
+                    dispatchNativeGoogleResult(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("cancelled", true)
+                            put("message", e.message ?: "Google Sign-In was cancelled.")
+                        }
+                    )
+                } catch (e: GoogleIdTokenParsingException) {
+                    dispatchNativeGoogleResult(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("fallbackToWebPopup", true)
+                            put("message", e.message ?: "Could not parse Google ID token.")
+                        }
+                    )
+                } catch (e: GetCredentialException) {
+                    dispatchNativeGoogleResult(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("fallbackToWebPopup", true)
+                            put("message", e.message ?: "Google account picker unavailable.")
+                        }
+                    )
+                } catch (e: Exception) {
+                    dispatchNativeGoogleResult(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("fallbackToWebPopup", true)
+                            put("message", e.message ?: "Native Google Sign-In failed.")
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun dispatchNativeGoogleResult(payload: JSONObject) {
+        val json = payload.toString()
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__onCosmicNativeGoogleSignIn && window.__onCosmicNativeGoogleSignIn($json);",
+                null
+            )
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        applyFullScreenMode()
         UnityAdsManager.attachActivity(this)
         PlayBillingManager.attachActivity(this)
         while (true) {
@@ -398,6 +609,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun dismissAuthPopup() {
         runOnUiThread {
+            CookieManager.getInstance().flush()
             try {
                 authPopupDialog?.dismiss()
             } catch (_: Exception) {

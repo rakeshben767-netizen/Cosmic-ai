@@ -172,38 +172,49 @@ export function AuthGateScreen({
   return (
     <div
       data-testid="auth-gate-screen"
-      className="relative flex min-h-[100dvh] w-screen items-center justify-center overflow-y-auto bg-[#060913] px-4 py-8 text-slate-100"
+      className="relative flex h-[100dvh] w-full items-start justify-center overflow-x-hidden overflow-y-auto bg-[#060913] px-4 py-4 text-slate-100 sm:items-center sm:py-8"
     >
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_50%_18%,rgba(56,189,248,0.16),transparent_55%),radial-gradient(circle_at_80%_82%,rgba(168,85,247,0.14),transparent_50%)]"
       />
 
-      <div className="relative z-10 grid w-full max-w-4xl grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
+      <div className="relative z-10 my-auto grid w-full max-w-4xl grid-cols-1 gap-3.5 sm:gap-6 lg:grid-cols-12 lg:items-center">
         {/* Left Identity Column */}
         <section className="flex flex-col items-center text-center lg:col-span-6 lg:items-start lg:text-left">
-          <div className="mb-4 flex items-center gap-3.5">
+          <div className="mb-2 flex items-center gap-3 sm:mb-4 sm:gap-3.5">
             <img
               src="/assets/aistudio/IMG_20261129_155457_c3c357ce.png"
               alt="Cosmic AI Neural Brain"
-              className="h-16 w-16 rounded-full border border-sky-400/40 object-cover shadow-[0_0_28px_rgba(56,189,248,0.3)] sm:h-20 sm:w-20"
+              className="h-12 w-12 rounded-full border border-sky-400/40 object-cover shadow-[0_0_28px_rgba(56,189,248,0.3)] sm:h-20 sm:w-20"
             />
             <div className="text-left">
-              <h1 className="font-display text-2xl font-bold tracking-[0.14em] text-white uppercase sm:text-3xl">
+              <h1 className="font-display text-xl font-bold tracking-[0.14em] text-white uppercase sm:text-3xl">
                 COSMIC AI
               </h1>
-              <p className="font-mono text-xs text-sky-300">
+              <p className="font-mono text-[11px] text-sky-300 sm:text-xs">
                 Hinglish Voice &amp; Live Intelligence
               </p>
             </div>
           </div>
 
-          <p className="max-w-md text-sm leading-relaxed text-slate-300">
+          <p className="max-w-md text-xs leading-relaxed text-slate-300 sm:text-sm">
             Create your account or sign in to unlock Normal Mode, Badmash Mode (15+), 3D Cosmic Ball
-            live voice, and synced text &amp; voice history across devices.
+            live voice, and synced chat history.
           </p>
 
-          <div className="mt-5 grid w-full max-w-md grid-cols-1 gap-2.5 text-left text-xs">
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-300 lg:hidden">
+            <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0b1120]/85 px-2.5 py-1">
+              <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+              Separate Mode History
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0b1120]/85 px-2.5 py-1">
+              <Flame className="h-3.5 w-3.5 text-rose-400" />
+              Play Billing &amp; Sync
+            </span>
+          </div>
+
+          <div className="mt-5 hidden w-full max-w-md grid-cols-1 gap-2.5 text-left text-xs lg:grid">
             <div className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-[#0b1120]/85 px-3.5 py-2.5">
               <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
               <div>
@@ -227,8 +238,8 @@ export function AuthGateScreen({
         </section>
 
         {/* Right Sign-Up & Sign-In Card */}
-        <section className="rounded-2xl border border-white/14 bg-[#0d1323]/95 p-5 shadow-2xl backdrop-blur-xl sm:p-6 lg:col-span-6">
-          <div className="mb-4 border-b border-white/10 pb-3">
+        <section className="rounded-2xl border border-white/14 bg-[#0d1323]/95 p-4 shadow-2xl backdrop-blur-xl sm:p-6 lg:col-span-6">
+          <div className="mb-3 border-b border-white/10 pb-2.5 sm:mb-4 sm:pb-3">
             <h2 className="font-display text-base font-bold text-white">
               Sign Up or Sign In
             </h2>

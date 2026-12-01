@@ -577,7 +577,7 @@ export default function App() {
                   }}
                   data-testid="header-signin-button"
                   aria-label={userProfile ? `Account ${userProfile.displayName}` : 'Sign In'}
-                  title={userProfile ? `${userProfile.displayName} (Synced)` : 'Sign In with Google or Phone'}
+                  title={userProfile ? `${userProfile.displayName} (Synced)` : 'Sign In with Google or Email'}
                   className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 ${
                     userProfile
                       ? 'border-emerald-400/40 bg-emerald-500/12 px-2 text-emerald-100 hover:border-emerald-300/60'

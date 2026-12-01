@@ -11,6 +11,7 @@ import {
   initializeAuth,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -48,6 +49,7 @@ import {
   sortConversationsNewestFirst,
 } from '../utils/chatHistoryDb.ts';
 import { createResilientPopupResolverClass } from '../utils/firebasePopupGuard.ts';
+import { getCosmicNativeBridge } from '../utils/androidBridge.ts';
 import {
   buildConversationSyncPayloads,
   safeFirestoreDocId,
@@ -243,6 +245,87 @@ export async function ensureUserProfile(
   }
 }
 
+interface NativeGoogleSignInCallbackPayload {
+  ok: boolean;
+  idToken?: string;
+  email?: string;
+  displayName?: string;
+  cancelled?: boolean;
+  fallbackToWebPopup?: boolean;
+  message?: string;
+}
+
+async function tryNativeAndroidGoogleSignIn(
+  serverClientId: string,
+): Promise<{ status: 'success'; idToken: string } | { status: 'fallback' }> {
+  const bridge = getCosmicNativeBridge();
+  if (!bridge?.signInWithGoogleNative || typeof window === 'undefined' || !serverClientId) {
+    return { status: 'fallback' };
+  }
+
+  return new Promise((resolve, reject) => {
+    const win = window as unknown as {
+      __onCosmicNativeGoogleSignIn?: (payload: NativeGoogleSignInCallbackPayload) => void;
+    };
+    const previousHandler = win.__onCosmicNativeGoogleSignIn;
+    let settled = false;
+
+    const cleanup = () => {
+      globalThis.clearTimeout(timeoutId);
+      if (win.__onCosmicNativeGoogleSignIn === handler) {
+        win.__onCosmicNativeGoogleSignIn = previousHandler;
+      }
+    };
+
+    const handler = (payload: NativeGoogleSignInCallbackPayload) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (payload?.ok && payload.idToken) {
+        resolve({ status: 'success', idToken: payload.idToken });
+        return;
+      }
+      if (payload?.cancelled) {
+        const cancelledErr = new Error(payload.message || 'Sign-in cancelled.') as Error & {
+          code?: string;
+        };
+        cancelledErr.code = 'auth/popup-closed-by-user';
+        reject(cancelledErr);
+        return;
+      }
+      resolve({ status: 'fallback' });
+    };
+
+    const timeoutId = globalThis.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ status: 'fallback' });
+    }, 90_000);
+
+    win.__onCosmicNativeGoogleSignIn = handler;
+
+    void bridge
+      .signInWithGoogleNative!(serverClientId)
+      .then((res) => {
+        if (!res.ok || res.fallbackToWebPopup) {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve({ status: 'fallback' });
+          }
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve({ status: 'fallback' });
+        }
+      });
+  });
+}
+
 let googleSignInInFlight: Promise<{ user: User; profile: CosmicUserProfile }> | null = null;
 
 export async function signInWithGoogleAccount(
@@ -254,6 +337,16 @@ export async function signInWithGoogleAccount(
 
   googleSignInInFlight = (async () => {
     await firebaseAuth.authStateReady();
+
+    // Try native Android Credential Manager account chooser first when running inside APK
+    const nativeAttempt = await tryNativeAndroidGoogleSignIn(firebaseConfig.oAuthClientId || '');
+    if (nativeAttempt.status === 'success') {
+      const credential = GoogleAuthProvider.credential(nativeAttempt.idToken);
+      const cred = await signInWithCredential(firebaseAuth, credential);
+      const profile = await ensureUserProfile(cred.user, ageAcknowledged15Plus);
+      return { user: cred.user, profile };
+    }
+
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     const resolver = ResilientPopupRedirectResolver ?? browserPopupRedirectResolver;

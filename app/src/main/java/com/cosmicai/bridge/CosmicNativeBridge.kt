@@ -399,4 +399,20 @@ class CosmicNativeBridge(private val context: Context) {
             jsonResult(false, "Failed to copy text: ${e.message}")
         }
     }
+
+    @JavascriptInterface
+    fun signInWithGoogleNative(webClientId: String?): String {
+        val activity = context as? MainActivity
+            ?: return jsonResult(
+                ok = false,
+                message = "Native activity context unavailable.",
+                extra = mapOf("fallbackToWebPopup" to true)
+            )
+        activity.startNativeGoogleSignIn(webClientId)
+        return jsonResult(
+            ok = true,
+            message = "Native Google account picker launched.",
+            extra = mapOf("dispatched" to true)
+        )
+    }
 }

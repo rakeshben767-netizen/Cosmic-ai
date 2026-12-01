@@ -91,6 +91,10 @@ jobs:
           fi
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "Verified debug APK: $APK_PATH ($(wc -c < "$APK_PATH") bytes)"
+          KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
+          if [ ! -x "$KEYTOOL_BIN" ]; then KEYTOOL_BIN="keytool"; fi
+          echo "### Signing Certificate Fingerprints (for Firebase Android App)" >> "$GITHUB_STEP_SUMMARY"
+          "$KEYTOOL_BIN" -list -v -keystore ./debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload debug APK artifact
         id: upload_artifact

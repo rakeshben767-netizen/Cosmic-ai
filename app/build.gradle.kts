@@ -64,4 +64,7 @@ dependencies {
     implementation(libs.material)
     implementation(libs.unity.ads)
     implementation(libs.play.billing.ktx)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 }

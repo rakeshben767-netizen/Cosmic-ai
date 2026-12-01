@@ -14,6 +14,8 @@ export interface NativeActionResponse {
   url?: string;
   target?: string;
   trigger?: AdTriggerType;
+  dispatched?: boolean;
+  fallbackToWebPopup?: boolean;
 }
 
 export interface CosmicNativeBridge {
@@ -31,6 +33,7 @@ export interface CosmicNativeBridge {
   launchSubscriptionPurchase?: (productId: string) => Promise<NativeActionResponse>;
   queryActiveSubscriptions?: () => Promise<NativeActionResponse>;
   copyToClipboard?: (text: string) => Promise<NativeActionResponse>;
+  signInWithGoogleNative?: (webClientId: string) => Promise<NativeActionResponse>;
 }
 
 interface RawAndroidWebViewBridge {
@@ -48,6 +51,7 @@ interface RawAndroidWebViewBridge {
   launchSubscriptionPurchase?: (productId: string) => string;
   queryActiveSubscriptions?: () => string;
   copyToClipboard?: (text: string) => string;
+  signInWithGoogleNative?: (webClientId: string) => string;
 }
 
 interface RawCapacitorWindow {
@@ -74,6 +78,9 @@ function safeParseBridgeJson(raw: string, fallbackAction: string): NativeActionR
       state: parsed.state,
       url: typeof parsed.url === 'string' ? parsed.url : undefined,
       target: typeof parsed.target === 'string' ? parsed.target : undefined,
+      dispatched: typeof parsed.dispatched === 'boolean' ? parsed.dispatched : undefined,
+      fallbackToWebPopup:
+        typeof parsed.fallbackToWebPopup === 'boolean' ? parsed.fallbackToWebPopup : undefined,
     };
   } catch (err) {
     return {
@@ -188,6 +195,14 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
             return safeParseBridgeJson(
               webViewBridge.copyToClipboard!(text),
               'copyToClipboard',
+            );
+          }
+        : undefined,
+      signInWithGoogleNative: webViewBridge.signInWithGoogleNative
+        ? async (webClientId: string) => {
+            return safeParseBridgeJson(
+              webViewBridge.signInWithGoogleNative!(webClientId),
+              'signInWithGoogleNative',
             );
           }
         : undefined,
