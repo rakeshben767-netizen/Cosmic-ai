@@ -43,6 +43,7 @@ import type {
   CosmicUserProfile,
   MessageEntity,
   SafetyReportRecord,
+  UsageQuotaSnapshot,
 } from '../types/cosmic.ts';
 import {
   clearAllUnifiedConversations,
@@ -54,6 +55,12 @@ import {
   buildConversationSyncPayloads,
   safeFirestoreDocId,
 } from '../utils/firestoreSyncHelpers.ts';
+import {
+  CACHED_AUTH_PROFILE_KEY,
+  getTrustedNowMs,
+  mergeUsageQuotas,
+  sanitizeUsageQuota,
+} from '../utils/subscriptionEntitlements.ts';
 
 export enum OperationType {
   CREATE = 'create',
@@ -664,6 +671,131 @@ export async function saveSafetyReportToCloud(
   }
 }
 
+const dailyQuotaSyncQueues = new Map<string, Promise<void>>();
+
+export async function loadDailyQuotaFromCloud(
+  userId: string,
+  dateKey: string,
+): Promise<UsageQuotaSnapshot | null> {
+  if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== userId) {
+    return null;
+  }
+  const cleanDateKey = dateKey.replace(/[^0-9-]/g, '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDateKey)) return null;
+  const path = `users/${userId}/dailyUsage/${cleanDateKey}`;
+  const trustedNow = getTrustedNowMs();
+  try {
+    const snap = await getDocFromServer(doc(firestoreDb, 'users', userId, 'dailyUsage', cleanDateKey));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return sanitizeUsageQuota(
+      {
+        dateKey: String(d.dateKey || cleanDateKey),
+        normalTextMs: Number(d.normalTextMs || 0),
+        normalVoiceMs: Number(d.normalVoiceMs || 0),
+        badmashTextCount: Number(d.badmashTextCount || 0),
+        badmashVoiceMs: Number(d.badmashVoiceMs || 0),
+        liveSearchCount: Number(d.liveSearchCount || 0),
+        updatedAt: trustedNow,
+      },
+      trustedNow,
+    );
+  } catch (err) {
+    try {
+      const cachedSnap = await getDoc(doc(firestoreDb, 'users', userId, 'dailyUsage', cleanDateKey));
+      if (cachedSnap.exists()) {
+        const d = cachedSnap.data();
+        return sanitizeUsageQuota(
+          {
+            dateKey: String(d.dateKey || cleanDateKey),
+            normalTextMs: Number(d.normalTextMs || 0),
+            normalVoiceMs: Number(d.normalVoiceMs || 0),
+            badmashTextCount: Number(d.badmashTextCount || 0),
+            badmashVoiceMs: Number(d.badmashVoiceMs || 0),
+            liveSearchCount: Number(d.liveSearchCount || 0),
+            updatedAt: trustedNow,
+          },
+          trustedNow,
+        );
+      }
+      return null;
+    } catch {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  }
+}
+
+export function syncDailyQuotaToCloud(
+  userId: string,
+  quota: UsageQuotaSnapshot,
+): Promise<void> {
+  const cleanDateKey = quota.dateKey.replace(/[^0-9-]/g, '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDateKey)) return Promise.resolve();
+  const queueKey = `${userId}:${cleanDateKey}`;
+  const prev = dailyQuotaSyncQueues.get(queueKey) ?? Promise.resolve();
+
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== userId) {
+        return;
+      }
+      const docPath = `users/${userId}/dailyUsage/${cleanDateKey}`;
+      const docRef = doc(firestoreDb, 'users', userId, 'dailyUsage', cleanDateKey);
+      try {
+        const snap = await getDoc(docRef);
+        const nowMs = getTrustedNowMs();
+        if (!snap.exists()) {
+          const clean = sanitizeUsageQuota({ ...quota, dateKey: cleanDateKey }, nowMs);
+          await setDoc(docRef, {
+            userId,
+            dateKey: cleanDateKey,
+            normalTextMs: Math.min(86_400_000, clean.normalTextMs),
+            normalVoiceMs: Math.min(86_400_000, clean.normalVoiceMs),
+            badmashTextCount: Math.min(10_000, clean.badmashTextCount),
+            badmashVoiceMs: Math.min(86_400_000, clean.badmashVoiceMs),
+            liveSearchCount: Math.min(10_000, clean.liveSearchCount),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+        const existingData = snap.data();
+        const merged = mergeUsageQuotas(
+          {
+            dateKey: cleanDateKey,
+            normalTextMs: Number(existingData.normalTextMs || 0),
+            normalVoiceMs: Number(existingData.normalVoiceMs || 0),
+            badmashTextCount: Number(existingData.badmashTextCount || 0),
+            badmashVoiceMs: Number(existingData.badmashVoiceMs || 0),
+            liveSearchCount: Number(existingData.liveSearchCount || 0),
+            updatedAt: nowMs,
+          },
+          { ...quota, dateKey: cleanDateKey },
+          nowMs,
+        );
+        await updateDoc(docRef, {
+          normalTextMs: Math.min(86_400_000, merged.normalTextMs),
+          normalVoiceMs: Math.min(86_400_000, merged.normalVoiceMs),
+          badmashTextCount: Math.min(10_000, merged.badmashTextCount),
+          badmashVoiceMs: Math.min(86_400_000, merged.badmashVoiceMs),
+          liveSearchCount: Math.min(10_000, merged.liveSearchCount),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, docPath);
+      }
+    });
+
+  const tracked = next.finally(() => {
+    if (dailyQuotaSyncQueues.get(queueKey) === tracked) {
+      dailyQuotaSyncQueues.delete(queueKey);
+    }
+  });
+  dailyQuotaSyncQueues.set(queueKey, tracked);
+  return tracked;
+}
+
 export async function deleteAllUserDataAndAccount(): Promise<{
   ok: boolean;
   requiresRecentLogin?: boolean;
@@ -671,7 +803,7 @@ export async function deleteAllUserDataAndAccount(): Promise<{
 }> {
   const user = firebaseAuth.currentUser;
 
-  // 1. Always wipe all local device storage & IndexedDB cleanly
+  // 1. Always wipe all local device storage & IndexedDB cleanly (never wipe dailyUsage cloud records)
   await clearAllUnifiedConversations();
   if (typeof window !== 'undefined') {
     try {
@@ -683,6 +815,7 @@ export async function deleteAllUserDataAndAccount(): Promise<{
         'cosmic_safety_reports_v1',
         'cosmic_perm_disclosure_mic_v1',
         'cosmic_perm_disclosure_contacts_v1',
+        CACHED_AUTH_PROFILE_KEY,
       ];
       for (const k of keysToClear) {
         window.localStorage.removeItem(k);

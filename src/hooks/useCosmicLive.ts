@@ -63,11 +63,17 @@ import {
   canUseVoiceSession,
   createDefaultUsageQuota,
   createFreeEntitlementState,
+  formatLocalDateKey,
+  getTrustedNowMs,
   isEntitlementCurrentlyActive,
+  loadCachedAuthProfile,
   loadStoredEntitlement,
   loadUserUsageQuota,
+  mergeUsageQuotas,
+  saveCachedAuthProfile,
   saveStoredEntitlement,
   saveUserUsageQuota,
+  setTrustedClockOffset,
 } from '../utils/subscriptionEntitlements.ts';
 import {
   base64ToUint8,
@@ -109,6 +115,7 @@ import {
   fetchConversationsFromCloud,
   firebaseAuth,
   getCurrentUserIdToken,
+  loadDailyQuotaFromCloud,
   saveSafetyReportToCloud,
   sendAccountPasswordReset,
   signInWithEmailAccount,
@@ -117,6 +124,7 @@ import {
   signUpWithEmailAccount,
   subscribeAuthState,
   syncConversationToCloud,
+  syncDailyQuotaToCloud,
 } from '../services/firebaseClient.ts';
 import { reportCosmicError, trackCosmicEvent } from '../services/telemetryService.ts';
 
@@ -376,15 +384,22 @@ export function useCosmicLive() {
   const [powerOnAdNotice, setPowerOnAdNotice] = useState<string | null>(null);
   const [lastAdRuleEvent, setLastAdRuleEvent] = useState<RewardedAdRuleEvent | null>(null);
   const [adElapsedActiveMs, setAdElapsedActiveMs] = useState<number>(0);
-  const [userProfile, setUserProfile] = useState<CosmicUserProfile | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const initialCachedProfile = loadCachedAuthProfile();
+  const [userProfile, setUserProfile] = useState<CosmicUserProfile | null>(
+    () => initialCachedProfile,
+  );
+  const [authLoading, setAuthLoading] = useState<boolean>(() => !initialCachedProfile);
   const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
   const [activeChannel, setActiveChannelState] = useState<ConversationChannel>('text');
   const [entitlement, setEntitlement] = useState<SubscriptionEntitlementState>(() =>
-    createFreeEntitlementState(),
+    initialCachedProfile
+      ? loadStoredEntitlement(initialCachedProfile.uid)
+      : createFreeEntitlementState(),
   );
   const [usageQuota, setUsageQuota] = useState<UsageQuotaSnapshot>(() =>
-    createDefaultUsageQuota(),
+    initialCachedProfile
+      ? loadUserUsageQuota(initialCachedProfile.uid)
+      : createDefaultUsageQuota(),
   );
   const [subscriptionModalOpen, setSubscriptionModalOpen] = useState<boolean>(false);
   const [upgradePromptReason, setUpgradePromptReason] = useState<string | null>(null);
@@ -448,6 +463,7 @@ export function useCosmicLive() {
   const entitlementRef = useRef<SubscriptionEntitlementState>(entitlement);
   const isPremiumRef = useRef<boolean>(isPremium);
   const usageQuotaRef = useRef<UsageQuotaSnapshot>(usageQuota);
+  const lastQuotaCloudSyncAtRef = useRef<number>(0);
   const sessionDurationStateRef = useRef<PersistedSessionDurationState>(sessionDurationState);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeSessionStartedAtRef = useRef<number>(Date.now());
@@ -455,7 +471,7 @@ export function useCosmicLive() {
   const durationSegmentIdRef = useRef<string | null>(null);
   const durationSegmentStartedAtRef = useRef<number | null>(null);
   const audioLevelRef = useRef<number>(0);
-  const userUidRef = useRef<string | null>(null);
+  const userUidRef = useRef<string | null>(initialCachedProfile?.uid ?? null);
   const badmash15PlusAcknowledgedRef = useRef<boolean>(badmash15PlusAcknowledged);
   const pendingDisclosureActionRef = useRef<(() => void) | null>(null);
 
@@ -578,6 +594,13 @@ export function useCosmicLive() {
     badmash15PlusAcknowledgedRef.current = badmash15PlusAcknowledged;
   }, [badmash15PlusAcknowledged]);
 
+  const flushQuotaToCloud = useCallback(() => {
+    const uid = userUidRef.current;
+    if (!uid) return;
+    lastQuotaCloudSyncAtRef.current = Date.now();
+    void syncDailyQuotaToCloud(uid, usageQuotaRef.current).catch(() => {});
+  }, []);
+
   const recordQuotaDelta = useCallback(
     (delta: {
       normalTextDeltaMs?: number;
@@ -586,16 +609,41 @@ export function useCosmicLive() {
       badmashVoiceDeltaMs?: number;
       liveSearchDelta?: number;
     }): UsageQuotaSnapshot => {
-      const next = addQuotaUsage(usageQuotaRef.current, delta, Date.now());
+      const trustedNow = getTrustedNowMs();
+      const next = addQuotaUsage(usageQuotaRef.current, delta, trustedNow);
       usageQuotaRef.current = next;
       setUsageQuota(next);
       if (userUidRef.current) {
         saveUserUsageQuota(userUidRef.current, next);
+        const now = Date.now();
+        const isDiscreteAction =
+          (delta.badmashTextDelta ?? 0) > 0 || (delta.liveSearchDelta ?? 0) > 0;
+        if (isDiscreteAction || now - lastQuotaCloudSyncAtRef.current >= 10_000) {
+          lastQuotaCloudSyncAtRef.current = now;
+          void syncDailyQuotaToCloud(userUidRef.current, next).catch(() => {});
+        }
       }
       return next;
     },
     [],
   );
+
+  // Flush daily quota to Firestore whenever app backgrounds or closes
+  useEffect(() => {
+    const onHideOrUnload = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'hidden') {
+        flushQuotaToCloud();
+      }
+    };
+    window.addEventListener('pagehide', flushQuotaToCloud);
+    window.addEventListener('beforeunload', flushQuotaToCloud);
+    document.addEventListener('visibilitychange', onHideOrUnload);
+    return () => {
+      window.removeEventListener('pagehide', flushQuotaToCloud);
+      window.removeEventListener('beforeunload', flushQuotaToCloud);
+      document.removeEventListener('visibilitychange', onHideOrUnload);
+    };
+  }, [flushQuotaToCloud]);
 
   // Hydrate full persistent unified conversation history from IndexedDB on mount
   useEffect(() => {
@@ -617,12 +665,13 @@ export function useCosmicLive() {
       if (cancelled) return;
       if (!user) {
         userUidRef.current = null;
+        saveCachedAuthProfile(null);
         setUserProfile(null);
         const free = createFreeEntitlementState();
         entitlementRef.current = free;
         isPremiumRef.current = false;
         setEntitlement(free);
-        const freshQuota = createDefaultUsageQuota();
+        const freshQuota = createDefaultUsageQuota(getTrustedNowMs());
         usageQuotaRef.current = freshQuota;
         setUsageQuota(freshQuota);
         setAuthLoading(false);
@@ -631,10 +680,31 @@ export function useCosmicLive() {
       }
 
       userUidRef.current = user.uid;
+      const existingCached = loadCachedAuthProfile();
+      const provisionalProfile: CosmicUserProfile =
+        existingCached && existingCached.uid === user.uid
+          ? existingCached
+          : {
+              uid: user.uid,
+              displayName:
+                user.displayName?.trim() ||
+                user.email?.split('@')[0]?.trim() ||
+                'Cosmic User',
+              email: user.email,
+              phoneNumber: user.phoneNumber,
+              photoURL: user.photoURL,
+              provider: user.providerData.some((p) => p.providerId === 'google.com')
+                ? 'google'
+                : 'email',
+              subscriptionTier: 'free',
+              ageAcknowledged15Plus: badmash15PlusAcknowledgedRef.current,
+            };
+      saveCachedAuthProfile(provisionalProfile);
+      setUserProfile(provisionalProfile);
       setAuthLoading(false);
       setSyncingCloud(true);
 
-      const loadedQuota = loadUserUsageQuota(user.uid);
+      const loadedQuota = loadUserUsageQuota(user.uid, getTrustedNowMs());
       usageQuotaRef.current = loadedQuota;
       setUsageQuota(loadedQuota);
 
@@ -645,8 +715,54 @@ export function useCosmicLive() {
 
       void (async () => {
         try {
+          const base = resolveHttpBaseUrl(backendUrlRef.current);
+
+          // Calibrate clock offset from serverTime so device clock changes cannot reset 24h limits
+          try {
+            const healthRes = await fetch(`${base}/api/health`, { method: 'GET' });
+            const healthJson = (await healthRes.json()) as { serverTime?: string };
+            if (healthJson?.serverTime) {
+              const serverMs = Date.parse(healthJson.serverTime);
+              if (Number.isFinite(serverMs)) {
+                setTrustedClockOffset(serverMs, Date.now());
+              }
+            }
+          } catch {
+            // Keep existing clock if offline
+          }
+
+          const trustedNow = getTrustedNowMs();
+          const todayKey = formatLocalDateKey(trustedNow);
+
+          // Restore & merge persistent 24-hour quota from Firestore (survives Clear Data & Reinstall)
+          try {
+            const cloudQuota = await loadDailyQuotaFromCloud(user.uid, todayKey);
+            if (!cancelled) {
+              const localNow = loadUserUsageQuota(user.uid, trustedNow);
+              const mergedQuota = cloudQuota
+                ? mergeUsageQuotas(localNow, cloudQuota, trustedNow)
+                : localNow;
+              usageQuotaRef.current = mergedQuota;
+              setUsageQuota(mergedQuota);
+              saveUserUsageQuota(user.uid, mergedQuota);
+              if (
+                !cloudQuota ||
+                mergedQuota.normalTextMs > cloudQuota.normalTextMs ||
+                mergedQuota.normalVoiceMs > cloudQuota.normalVoiceMs ||
+                mergedQuota.badmashTextCount > cloudQuota.badmashTextCount ||
+                mergedQuota.badmashVoiceMs > cloudQuota.badmashVoiceMs ||
+                mergedQuota.liveSearchCount > cloudQuota.liveSearchCount
+              ) {
+                void syncDailyQuotaToCloud(user.uid, mergedQuota).catch(() => {});
+              }
+            }
+          } catch {
+            // Keep local quota if offline
+          }
+
           const profile = await ensureUserProfile(user, badmash15PlusAcknowledgedRef.current);
           if (cancelled) return;
+          saveCachedAuthProfile(profile);
           setUserProfile(profile);
           if (profile.ageAcknowledged15Plus && !badmash15PlusAcknowledgedRef.current) {
             badmash15PlusAcknowledgedRef.current = true;
@@ -656,7 +772,6 @@ export function useCosmicLive() {
 
           // Verify stored entitlement token with backend server
           const idToken = await user.getIdToken();
-          const base = resolveHttpBaseUrl(backendUrlRef.current);
           if (cachedEntitlement.entitlementToken) {
             try {
               const entRes = await fetch(`${base}/api/billing/entitlement`, {
@@ -2567,15 +2682,27 @@ export function useCosmicLive() {
         if (adWatchdogTimerRef.current !== null) {
           clearTimeout(adWatchdogTimerRef.current);
         }
-        // Watchdog cancels pending spinner if native callback doesn't return; NEVER grants Power On without ad completion
-        if (trigger === 'power_on') {
-          adWatchdogTimerRef.current = window.setTimeout(() => {
+        // Watchdog ensures ad state NEVER deadlocks; NEVER grants Power On without ad completion
+        const watchdogMs = trigger === 'power_on' ? 15_000 : 20_000;
+        adWatchdogTimerRef.current = window.setTimeout(() => {
+          if (trigger === 'power_on') {
             if (adTriggerStateRef.current.pendingPowerOn) {
               handleAdResolution('power_on', 'ad_not_loaded');
             }
-          }, 15000);
-        }
-        void bridge.triggerRewardedAd(trigger);
+          } else if (adTriggerStateRef.current.isAdActive) {
+            handleAdResolution(trigger, 'not_ready');
+          }
+        }, watchdogMs);
+        void bridge
+          .triggerRewardedAd(trigger)
+          .then((res) => {
+            if (!res.ok) {
+              handleAdResolution(trigger, trigger === 'power_on' ? 'ad_not_loaded' : 'not_ready');
+            }
+          })
+          .catch(() => {
+            handleAdResolution(trigger, trigger === 'power_on' ? 'ad_not_loaded' : 'not_ready');
+          });
       } else {
         handleAdResolution(trigger, 'fallback_no_fill_or_error');
       }
@@ -3377,8 +3504,10 @@ export function useCosmicLive() {
       });
     }
 
+    const activeUserUid = userProfile?.uid ?? null;
+
     // Rule 1: Immediate App Open / Sign-In Ad Trigger for Free users
-    if (userProfile) {
+    if (activeUserUid) {
       const appLoadEval = evaluateAppLoadTrigger(
         adTriggerStateRef.current,
         isPremiumRef.current,
@@ -3389,13 +3518,18 @@ export function useCosmicLive() {
       }
     }
 
-    // Rule 2: 4-Minute (Normal) / 3-Minute (Badmash) Active Loop for Free users; 0 ads for Pro
+    // Rule 2: 4-Minute (Normal) / 3-Minute (Badmash) Active Loop for Free users (even when idle); 0 ads for Pro
+    let lastTickAt = Date.now();
     const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      const rawDelta = now - lastTickAt;
+      lastTickAt = now;
       if (!userUidRef.current) return;
       const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      const stepDelta = Math.min(5000, Math.max(0, rawDelta));
       const step = advanceActiveTime(
         adTriggerStateRef.current,
-        1000,
+        stepDelta > 0 ? stepDelta : 1000,
         isVisible,
         modeRef.current,
         isPremiumRef.current,
@@ -3419,7 +3553,7 @@ export function useCosmicLive() {
       delete win.__onCosmicUnityAdsMessage;
       delete win.__onCosmicUnityAdsRuleEvent;
     };
-  }, [dispatchRewardedAdTrigger, handleAdResolution, userProfile]);
+  }, [dispatchRewardedAdTrigger, handleAdResolution, userProfile?.uid]);
 
   // Track Free Normal Text active session duration (30m/day free limit)
   useEffect(() => {
@@ -3537,6 +3671,7 @@ export function useCosmicLive() {
 
   const signInWithGoogle = useCallback(async () => {
     const { profile } = await signInWithGoogleAccount(badmash15PlusAcknowledgedRef.current);
+    saveCachedAuthProfile(profile);
     setUserProfile(profile);
     trackCosmicEvent('cosmic_login', { provider: 'google' });
   }, []);
@@ -3549,6 +3684,7 @@ export function useCosmicLive() {
         password,
         badmash15PlusAcknowledgedRef.current,
       );
+      saveCachedAuthProfile(profile);
       setUserProfile(profile);
       trackCosmicEvent('cosmic_signup', { provider: 'email' });
     },
@@ -3561,6 +3697,7 @@ export function useCosmicLive() {
       password,
       badmash15PlusAcknowledgedRef.current,
     );
+    saveCachedAuthProfile(profile);
     setUserProfile(profile);
     trackCosmicEvent('cosmic_login', { provider: 'email' });
   }, []);
@@ -3570,9 +3707,11 @@ export function useCosmicLive() {
   }, []);
 
   const signOutAccount = useCallback(async () => {
+    flushQuotaToCloud();
     disconnect();
     await signOutFirebaseUser();
     userUidRef.current = null;
+    saveCachedAuthProfile(null);
     setUserProfile(null);
     bucketConvIdsRef.current = {
       normal_text: null,
@@ -3584,7 +3723,7 @@ export function useCosmicLive() {
     setActiveConversationId(null);
     transcriptsRef.current = [];
     setTranscripts([]);
-  }, [disconnect]);
+  }, [disconnect, flushQuotaToCloud]);
 
   const deleteAccountAndData = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     disconnect();
@@ -3611,6 +3750,7 @@ export function useCosmicLive() {
     }
     if (result.ok) {
       userUidRef.current = null;
+      saveCachedAuthProfile(null);
       setUserProfile(null);
     }
     trackCosmicEvent('cosmic_account_data_deleted', { ok: result.ok });

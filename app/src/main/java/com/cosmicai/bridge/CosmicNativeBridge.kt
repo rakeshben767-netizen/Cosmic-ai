@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.cosmicai.ads.UnityAdsManager
 import com.cosmicai.app.MainActivity
 import com.cosmicai.billing.PlayBillingManager
+import com.cosmicai.security.CosmicSecurityGuard
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -352,12 +353,20 @@ class CosmicNativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
+    fun getSecurityStatus(): String {
+        return CosmicSecurityGuard.getLastOrVerify(context).toJson()
+    }
+
+    @JavascriptInterface
     fun getUnityAdsState(): String {
         return UnityAdsManager.getSnapshotJson().toString()
     }
 
     @JavascriptInterface
     fun triggerRewardedAd(trigger: String?): String {
+        if (CosmicSecurityGuard.isCompromised(context)) {
+            return jsonResult(false, "Security integrity check failed.")
+        }
         val cleanTrigger = when (trigger?.trim()) {
             "app_load", "power_on", "interval_4m", "interval_3m" -> trigger.trim()
             else -> "interval_4m"
@@ -378,12 +387,18 @@ class CosmicNativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun launchSubscriptionPurchase(productId: String?): String {
+        if (CosmicSecurityGuard.isCompromised(context)) {
+            return jsonResult(false, "Security integrity check failed. Billing is unavailable.")
+        }
         val id = productId?.trim() ?: ""
         return PlayBillingManager.launchSubscriptionPurchase(id).toString()
     }
 
     @JavascriptInterface
     fun queryActiveSubscriptions(): String {
+        if (CosmicSecurityGuard.isCompromised(context)) {
+            return jsonResult(false, "Security integrity check failed.")
+        }
         return PlayBillingManager.requestActiveSubscriptionsCheck().toString()
     }
 

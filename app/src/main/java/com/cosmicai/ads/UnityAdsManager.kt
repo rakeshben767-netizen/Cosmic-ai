@@ -83,6 +83,7 @@ object UnityAdsManager {
     private const val RETRY_DELAY_MS = 5_000L
     private const val POWER_ON_WAIT_TIMEOUT_MS = 6_000L
     private const val APP_LOAD_WAIT_TIMEOUT_MS = 12_000L
+    private const val PERIODIC_WAIT_TIMEOUT_MS = 12_000L
     private const val INTERVAL_SEC = 240
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -132,6 +133,7 @@ object UnityAdsManager {
                     rawErrorMessage = null
                 )
                 loadRewarded()
+                loadInterstitial()
             }
         }
 
@@ -198,6 +200,7 @@ object UnityAdsManager {
                     rawErrorCode = null,
                     rawErrorMessage = null
                 )
+                maybeConsumePendingTriggerOnLoaded()
             }
         }
 
@@ -242,7 +245,7 @@ object UnityAdsManager {
                         trigger = trigger,
                         grantPowerOn = false,
                         grantBadmashMode = false,
-                        nextIntervalSec = INTERVAL_SEC,
+                        nextIntervalSec = intervalSecFor(trigger),
                         outcome = "show_failed"
                     )
                 )
@@ -286,7 +289,7 @@ object UnityAdsManager {
                                 trigger = trigger,
                                 grantPowerOn = trigger == "power_on",
                                 grantBadmashMode = false,
-                                nextIntervalSec = INTERVAL_SEC,
+                                nextIntervalSec = intervalSecFor(trigger),
                                 outcome = "completed"
                             )
                         )
@@ -302,7 +305,7 @@ object UnityAdsManager {
                                 trigger = trigger,
                                 grantPowerOn = false,
                                 grantBadmashMode = false,
-                                nextIntervalSec = INTERVAL_SEC,
+                                nextIntervalSec = intervalSecFor(trigger),
                                 outcome = "skipped"
                             )
                         )
@@ -314,7 +317,7 @@ object UnityAdsManager {
                                 trigger = trigger,
                                 grantPowerOn = false,
                                 grantBadmashMode = false,
-                                nextIntervalSec = INTERVAL_SEC,
+                                nextIntervalSec = intervalSecFor(trigger),
                                 outcome = "skipped"
                             )
                         )
@@ -322,6 +325,80 @@ object UnityAdsManager {
                 }
 
                 loadRewarded()
+            }
+        }
+    }
+
+    private val interstitialShowListener = object : IUnityAdsShowListener {
+        override fun onUnityAdsShowFailure(
+            placementId: String,
+            error: UnityAds.UnityAdsShowError,
+            message: String
+        ) {
+            scope.launch {
+                val trigger = activeShowTrigger ?: "interval_4m"
+                activeShowTrigger = null
+                _interstitialState.value = AdPlacementState(
+                    placementId = placementId,
+                    phase = PlacementLoadPhase.FAILED,
+                    rawErrorCode = error.name,
+                    rawErrorMessage = message
+                )
+                emitRuleEvent(
+                    AdRuleEvent(
+                        adType = "interstitial",
+                        trigger = trigger,
+                        grantPowerOn = false,
+                        grantBadmashMode = false,
+                        nextIntervalSec = intervalSecFor(trigger),
+                        outcome = "show_failed"
+                    )
+                )
+                loadInterstitial()
+            }
+        }
+
+        override fun onUnityAdsShowStart(placementId: String) {
+            scope.launch {
+                _counters.update { it.copy(impressions = it.impressions + 1) }
+                _interstitialState.update { it.copy(phase = PlacementLoadPhase.SHOWING) }
+            }
+        }
+
+        override fun onUnityAdsShowClick(placementId: String) {
+            scope.launch {
+                _counters.update { it.copy(clicks = it.clicks + 1) }
+            }
+        }
+
+        override fun onUnityAdsShowComplete(
+            placementId: String,
+            state: UnityAds.UnityAdsShowCompletionState
+        ) {
+            scope.launch {
+                val trigger = activeShowTrigger ?: "interval_4m"
+                activeShowTrigger = null
+                _interstitialState.update {
+                    it.copy(
+                        phase = PlacementLoadPhase.IDLE,
+                        rawErrorCode = null,
+                        rawErrorMessage = null
+                    )
+                }
+                if (state == UnityAds.UnityAdsShowCompletionState.SKIPPED) {
+                    _counters.update { it.copy(skips = it.skips + 1) }
+                }
+                emitRuleEvent(
+                    AdRuleEvent(
+                        adType = "interstitial",
+                        trigger = trigger,
+                        grantPowerOn = false,
+                        grantBadmashMode = false,
+                        nextIntervalSec = intervalSecFor(trigger),
+                        outcome = if (state == UnityAds.UnityAdsShowCompletionState.COMPLETED) "completed" else "skipped"
+                    )
+                )
+                loadInterstitial()
             }
         }
     }
@@ -348,6 +425,10 @@ object UnityAdsManager {
             if (rewPhase == PlacementLoadPhase.IDLE || rewPhase == PlacementLoadPhase.FAILED) {
                 loadRewarded()
             }
+            val intPhase = _interstitialState.value.phase
+            if (intPhase == PlacementLoadPhase.IDLE || intPhase == PlacementLoadPhase.FAILED) {
+                loadInterstitial()
+            }
             return
         }
 
@@ -368,6 +449,10 @@ object UnityAdsManager {
 
     fun loadRewarded() {
         loadPlacement(Constants.REWARDED_PLACEMENT_ID)
+    }
+
+    fun loadInterstitial() {
+        loadPlacement(Constants.INTERSTITIAL_PLACEMENT_ID)
     }
 
     fun loadPlacement(placementId: String) {
@@ -440,9 +525,18 @@ object UnityAdsManager {
 
             val sdkPhase = _sdkStatus.value.phase
             val rewardedPhase = _rewardedState.value.phase
+            val interstitialPhase = _interstitialState.value.phase
 
             if (sdkPhase == SdkInitPhase.INITIALIZED && rewardedPhase == PlacementLoadPhase.LOADED) {
                 showLoadedRewarded(activity, normalizedTrigger)
+                return@launch
+            }
+
+            if (normalizedTrigger != "power_on" &&
+                sdkPhase == SdkInitPhase.INITIALIZED &&
+                interstitialPhase == PlacementLoadPhase.LOADED
+            ) {
+                showLoadedInterstitial(activity, normalizedTrigger)
                 return@launch
             }
 
@@ -457,32 +551,20 @@ object UnityAdsManager {
                 return@launch
             }
 
-            if (normalizedTrigger == "app_load") {
-                pendingTrigger = "app_load"
-                if (sdkPhase == SdkInitPhase.UNINITIALIZED || sdkPhase == SdkInitPhase.FAILED) {
-                    appContext?.let { initialize(it) }
-                } else if (rewardedPhase == PlacementLoadPhase.IDLE || rewardedPhase == PlacementLoadPhase.FAILED) {
-                    loadRewarded()
-                }
-                schedulePendingTimeout("app_load", APP_LOAD_WAIT_TIMEOUT_MS)
-                return@launch
-            }
-
-            // For interval_3m / interval_4m when not yet loaded: trigger initialize/load and reset timer cleanly
+            // For app_load, interval_3m, interval_4m: wait cleanly up to 12s while either placement finishes loading
+            pendingTrigger = normalizedTrigger
             if (sdkPhase == SdkInitPhase.UNINITIALIZED || sdkPhase == SdkInitPhase.FAILED) {
                 appContext?.let { initialize(it) }
-            } else if (rewardedPhase == PlacementLoadPhase.IDLE || rewardedPhase == PlacementLoadPhase.FAILED) {
-                loadRewarded()
+            } else {
+                if (rewardedPhase == PlacementLoadPhase.IDLE || rewardedPhase == PlacementLoadPhase.FAILED) {
+                    loadRewarded()
+                }
+                if (interstitialPhase == PlacementLoadPhase.IDLE || interstitialPhase == PlacementLoadPhase.FAILED) {
+                    loadInterstitial()
+                }
             }
-            emitRuleEvent(
-                AdRuleEvent(
-                    trigger = normalizedTrigger,
-                    grantPowerOn = false,
-                    grantBadmashMode = false,
-                    nextIntervalSec = intervalSecFor(normalizedTrigger),
-                    outcome = "not_ready"
-                )
-            )
+            val timeoutMs = if (normalizedTrigger == "app_load") APP_LOAD_WAIT_TIMEOUT_MS else PERIODIC_WAIT_TIMEOUT_MS
+            schedulePendingTimeout(normalizedTrigger, timeoutMs)
         }
     }
 
@@ -500,34 +582,54 @@ object UnityAdsManager {
         )
     }
 
+    private fun showLoadedInterstitial(activity: Activity, trigger: String) {
+        pendingTrigger = null
+        pendingTimeoutJob?.cancel()
+        pendingTimeoutJob = null
+        activeShowTrigger = trigger
+        _interstitialState.update { it.copy(phase = PlacementLoadPhase.SHOWING) }
+        UnityAds.show(
+            activity,
+            Constants.INTERSTITIAL_PLACEMENT_ID,
+            UnityAdsShowOptions(),
+            interstitialShowListener
+        )
+    }
+
     private fun maybeConsumePendingTriggerOnLoaded() {
         val pending = pendingTrigger ?: return
+        if (activeShowTrigger != null) return
         val activity = currentActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
         if (activity == null) {
             resolvePendingTriggerOnError("Activity unavailable")
             return
         }
-        showLoadedRewarded(activity, pending)
+        val sdkPhase = _sdkStatus.value.phase
+        if (sdkPhase != SdkInitPhase.INITIALIZED) return
+
+        if (_rewardedState.value.phase == PlacementLoadPhase.LOADED) {
+            showLoadedRewarded(activity, pending)
+        } else if (pending != "power_on" && _interstitialState.value.phase == PlacementLoadPhase.LOADED) {
+            showLoadedInterstitial(activity, pending)
+        }
     }
 
     private fun resolvePendingTriggerOnError(rawReason: String? = null) {
         val pending = pendingTrigger ?: return
-        if (pending == "app_load") {
-            // Keep waiting during startup window while 5s retry runs unless timeout expires
+        if (pending != "power_on") {
+            // Keep waiting during retry/interstitial fallback window until timeout expires
             return
         }
         pendingTrigger = null
         pendingTimeoutJob?.cancel()
         pendingTimeoutJob = null
-        if (pending == "power_on") {
-            _userMessages.tryEmit("Please try again.")
-        }
+        _userMessages.tryEmit("Please try again.")
         emitRuleEvent(
             AdRuleEvent(
                 trigger = pending,
                 grantPowerOn = false,
                 grantBadmashMode = false,
-                nextIntervalSec = INTERVAL_SEC,
+                nextIntervalSec = intervalSecFor(pending),
                 outcome = "ad_not_loaded"
             )
         )
@@ -547,7 +649,7 @@ object UnityAdsManager {
                         trigger = expectedTrigger,
                         grantPowerOn = false,
                         grantBadmashMode = false,
-                        nextIntervalSec = INTERVAL_SEC,
+                        nextIntervalSec = intervalSecFor(expectedTrigger),
                         outcome = if (expectedTrigger == "power_on") "ad_not_loaded" else "not_ready"
                     )
                 )

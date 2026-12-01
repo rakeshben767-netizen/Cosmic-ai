@@ -1,5 +1,6 @@
 import type {
   CosmicMode,
+  CosmicUserProfile,
   SubscriptionEntitlementState,
   SubscriptionPlanId,
   UsageQuotaSnapshot,
@@ -14,6 +15,20 @@ export const FREE_LIVE_DATA_DAILY_LIMIT = 5;
 
 export const USAGE_QUOTA_STORAGE_PREFIX = 'cosmic_daily_usage_quota_v1_';
 export const ENTITLEMENT_STORAGE_PREFIX = 'cosmic_verified_entitlement_v1_';
+export const CACHED_AUTH_PROFILE_KEY = 'cosmic_cached_auth_profile_v1';
+
+let trustedClockOffsetMs = 0;
+
+export function setTrustedClockOffset(serverNowMs: number, clientNowMs = Date.now()): void {
+  if (!Number.isFinite(serverNowMs) || serverNowMs <= 0) return;
+  const delta = serverNowMs - clientNowMs;
+  // Ignore tiny network jitter under 15s; adopt offset if device clock differs noticeably
+  trustedClockOffsetMs = Math.abs(delta) > 15_000 ? delta : 0;
+}
+
+export function getTrustedNowMs(): number {
+  return Date.now() + trustedClockOffsetMs;
+}
 
 export interface SubscriptionPlanSpec {
   id: SubscriptionPlanId;
@@ -133,7 +148,7 @@ export function isEntitlementCurrentlyActive(
   return Boolean(entitlement.entitlementToken);
 }
 
-export function formatLocalDateKey(nowMs = Date.now()): string {
+export function formatLocalDateKey(nowMs = getTrustedNowMs()): string {
   const d = new Date(nowMs);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -141,7 +156,7 @@ export function formatLocalDateKey(nowMs = Date.now()): string {
   return `${y}-${m}-${day}`;
 }
 
-export function createDefaultUsageQuota(nowMs = Date.now()): UsageQuotaSnapshot {
+export function createDefaultUsageQuota(nowMs = getTrustedNowMs()): UsageQuotaSnapshot {
   return {
     dateKey: formatLocalDateKey(nowMs),
     normalTextMs: 0,
@@ -155,7 +170,7 @@ export function createDefaultUsageQuota(nowMs = Date.now()): UsageQuotaSnapshot 
 
 export function sanitizeUsageQuota(
   raw: unknown,
-  nowMs = Date.now(),
+  nowMs = getTrustedNowMs(),
 ): UsageQuotaSnapshot {
   const todayKey = formatLocalDateKey(nowMs);
   if (!raw || typeof raw !== 'object') {
@@ -190,7 +205,7 @@ function resolveStorage(explicit?: StorageLike | null): StorageLike | null {
 
 export function loadUserUsageQuota(
   uid: string,
-  nowMs = Date.now(),
+  nowMs = getTrustedNowMs(),
   storage?: StorageLike | null,
 ): UsageQuotaSnapshot {
   const store = resolveStorage(storage);
@@ -209,7 +224,7 @@ export function saveUserUsageQuota(
   quota: UsageQuotaSnapshot,
   storage?: StorageLike | null,
 ): UsageQuotaSnapshot {
-  const sanitized = sanitizeUsageQuota(quota, quota.updatedAt);
+  const sanitized = sanitizeUsageQuota(quota, Math.max(quota.updatedAt, getTrustedNowMs()));
   const store = resolveStorage(storage);
   if (store && uid) {
     try {
@@ -219,6 +234,76 @@ export function saveUserUsageQuota(
     }
   }
   return sanitized;
+}
+
+export function mergeUsageQuotas(
+  a: UsageQuotaSnapshot | null | undefined,
+  b: UsageQuotaSnapshot | null | undefined,
+  nowMs = getTrustedNowMs(),
+): UsageQuotaSnapshot {
+  const sa = sanitizeUsageQuota(a, nowMs);
+  const sb = sanitizeUsageQuota(b, nowMs);
+  return {
+    dateKey: sa.dateKey,
+    normalTextMs: Math.max(sa.normalTextMs, sb.normalTextMs),
+    normalVoiceMs: Math.max(sa.normalVoiceMs, sb.normalVoiceMs),
+    badmashTextCount: Math.max(sa.badmashTextCount, sb.badmashTextCount),
+    badmashVoiceMs: Math.max(sa.badmashVoiceMs, sb.badmashVoiceMs),
+    liveSearchCount: Math.max(sa.liveSearchCount, sb.liveSearchCount),
+    updatedAt: Math.max(sa.updatedAt, sb.updatedAt, nowMs),
+  };
+}
+
+export function loadCachedAuthProfile(
+  storage?: StorageLike | null,
+): CosmicUserProfile | null {
+  const store = resolveStorage(storage);
+  if (!store) return null;
+  try {
+    const raw = store.getItem(CACHED_AUTH_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CosmicUserProfile>;
+    if (!parsed || typeof parsed.uid !== 'string' || !parsed.uid.trim()) {
+      return null;
+    }
+    return {
+      uid: parsed.uid,
+      displayName:
+        typeof parsed.displayName === 'string' && parsed.displayName.trim()
+          ? parsed.displayName.trim()
+          : 'Cosmic User',
+      email: typeof parsed.email === 'string' ? parsed.email : null,
+      phoneNumber: typeof parsed.phoneNumber === 'string' ? parsed.phoneNumber : null,
+      photoURL: typeof parsed.photoURL === 'string' ? parsed.photoURL : null,
+      provider:
+        parsed.provider === 'google' ||
+        parsed.provider === 'email' ||
+        parsed.provider === 'phone'
+          ? parsed.provider
+          : 'unknown',
+      subscriptionTier: parsed.subscriptionTier === 'pro' ? 'pro' : 'free',
+      ageAcknowledged15Plus: Boolean(parsed.ageAcknowledged15Plus),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedAuthProfile(
+  profile: CosmicUserProfile | null,
+  storage?: StorageLike | null,
+): void {
+  const store = resolveStorage(storage);
+  if (!store) return;
+  try {
+    if (!profile) {
+      store.removeItem(CACHED_AUTH_PROFILE_KEY);
+    } else {
+      store.setItem(CACHED_AUTH_PROFILE_KEY, JSON.stringify(profile));
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function loadStoredEntitlement(

@@ -351,8 +351,8 @@ export default function App() {
   const activePlanTitle =
     isPremium && entitlement.planId ? getSubscriptionPlanById(entitlement.planId).title : null;
 
-  // Mandatory Auth Gate before accessing Cosmic AI
-  if (authLoading || !userProfile) {
+  // Mandatory Auth Gate before accessing Cosmic AI (never flash Sign-Up form while authLoading is true)
+  if (!userProfile) {
     return (
       <>
         <AuthGateScreen
@@ -454,17 +454,17 @@ export default function App() {
           className="relative z-10 flex h-full w-full flex-col overflow-hidden"
         >
           {/* Futuristic Top Bar (Matches Screenshot Layout: Top-Left History, Center Brand/Mode, Top-Right New Chat + Options) */}
-          <header className="relative z-30 shrink-0 border-b border-white/8 bg-[#070b15]/75 px-2.5 py-2 backdrop-blur-md sm:px-5 sm:py-2.5">
+          <header className="relative z-30 shrink-0 border-b border-white/8 bg-[#070b15]/75 px-2 py-2 backdrop-blur-md sm:px-5 sm:py-2.5">
             <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-1 sm:gap-2">
-              {/* Top-Left: Chat History Drawer Trigger + Brand (Brand label hidden on narrow mobile to prevent mode-switch collision) */}
-              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden sm:gap-2">
+              {/* Top-Left: Chat History Drawer Trigger + Brand (shrink-0 ensures History button is NEVER hidden in Badmash mode) */}
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => setHistoryModalOpen(true)}
                   data-testid="history-button"
                   aria-label="Open Chat History"
                   title="Chat History"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
                 >
                   {/* Clean two-line futuristic drawer icon matching reference screenshot */}
                   <svg
@@ -501,13 +501,13 @@ export default function App() {
                     if (isBadmash) toggleBadmashMode();
                   }}
                   data-testid={!isBadmash ? 'badmash-mode-toggle' : 'normal-mode-btn'}
-                  className={`flex min-h-[32px] items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold whitespace-nowrap transition-all sm:min-h-[34px] sm:px-3 sm:text-xs ${
+                  className={`flex min-h-[30px] items-center gap-0.5 rounded-lg px-1.5 text-[10.5px] font-semibold whitespace-nowrap transition-all sm:min-h-[34px] sm:gap-1 sm:px-3 sm:text-xs ${
                     !isBadmash
                       ? 'bg-sky-500/25 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+                  <Sparkles className="h-3 w-3 text-sky-400 sm:h-3.5 sm:w-3.5" />
                   <span>Normal</span>
                 </button>
 
@@ -517,13 +517,13 @@ export default function App() {
                     if (!isBadmash) toggleBadmashMode();
                   }}
                   data-testid={isBadmash ? 'badmash-mode-toggle' : 'badmash-mode-btn'}
-                  className={`flex min-h-[32px] items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold whitespace-nowrap transition-all sm:min-h-[34px] sm:px-3 sm:text-xs ${
+                  className={`flex min-h-[30px] items-center gap-0.5 rounded-lg px-1.5 text-[10.5px] font-semibold whitespace-nowrap transition-all sm:min-h-[34px] sm:gap-1 sm:px-3 sm:text-xs ${
                     isBadmash
                       ? 'bg-gradient-to-r from-rose-600/40 to-violet-600/40 text-rose-100 shadow-[0_0_14px_rgba(244,63,94,0.3)]'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <Flame className="h-3.5 w-3.5 text-rose-400" />
+                  <Flame className="h-3 w-3 text-rose-400 sm:h-3.5 sm:w-3.5" />
                   <span>Badmash</span>
                   {isBadmash && (
                     <span className="rounded bg-rose-500/30 px-1 font-mono text-[8px] text-rose-200 sm:text-[9px]">
@@ -554,7 +554,7 @@ export default function App() {
                   data-testid="header-pro-button"
                   aria-label={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
                   title={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center gap-1 rounded-full border text-[11px] font-bold transition-colors sm:h-10 sm:w-auto sm:px-2.5 ${
+                  className={`flex h-[30px] w-[30px] shrink-0 items-center justify-center gap-1 rounded-full border text-[11px] font-bold transition-colors sm:h-10 sm:w-auto sm:px-2.5 ${
                     isPremium
                       ? 'border-amber-400/55 bg-amber-500/20 text-amber-200'
                       : 'border-amber-400/40 bg-amber-500/12 text-amber-200 hover:bg-amber-500/25'
@@ -573,7 +573,7 @@ export default function App() {
                   data-testid="header-signin-button"
                   aria-label={userProfile ? `Account ${userProfile.displayName}` : 'Sign In'}
                   title={userProfile ? `${userProfile.displayName} (Account)` : 'Sign In with Email'}
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 sm:w-auto ${
+                  className={`flex h-[30px] w-[30px] shrink-0 items-center justify-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 sm:w-auto ${
                     userProfile
                       ? 'border-emerald-400/40 bg-emerald-500/12 p-0 text-emerald-100 hover:border-emerald-300/60 sm:px-2'
                       : 'border-sky-400/45 bg-sky-500/15 p-0 text-sky-100 hover:border-sky-300/70 hover:bg-sky-500/25 sm:px-2.5'
@@ -586,10 +586,10 @@ export default function App() {
                           src={userProfile.photoURL}
                           alt={userProfile.displayName}
                           referrerPolicy="no-referrer"
-                          className="h-6 w-6 rounded-full object-cover"
+                          className="h-5.5 w-5.5 rounded-full object-cover sm:h-6 sm:w-6"
                         />
                       ) : (
-                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/30 font-mono text-[11px] font-bold text-emerald-100 uppercase">
+                        <span className="flex h-5.5 w-5.5 items-center justify-center rounded-full bg-emerald-500/30 font-mono text-[10px] font-bold text-emerald-100 uppercase sm:h-6 sm:w-6 sm:text-[11px]">
                           {userProfile.displayName.slice(0, 1)}
                         </span>
                       )}
@@ -614,9 +614,9 @@ export default function App() {
                   data-testid="new-chat-button"
                   aria-label="New Chat"
                   title="Start New Chat"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
                 >
-                  <SquarePen className="h-4 w-4" />
+                  <SquarePen className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
 
                 <button
@@ -626,9 +626,9 @@ export default function App() {
                   aria-label="More options"
                   aria-expanded={moreMenuOpen}
                   title="More Options"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-white/25 hover:text-white sm:h-10 sm:w-10"
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-white/25 hover:text-white sm:h-10 sm:w-10"
                 >
-                  <MoreVertical className="h-4 w-4" />
+                  <MoreVertical className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
 
                 {moreMenuOpen && (
@@ -984,7 +984,6 @@ export default function App() {
         open={subscriptionModalOpen}
         entitlement={entitlement}
         isPremium={isPremium}
-        usageQuota={usageQuota}
         features={features}
         upgradeReason={upgradePromptReason}
         billingBusy={billingBusy}

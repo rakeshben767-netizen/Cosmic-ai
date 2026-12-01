@@ -8,22 +8,14 @@ import {
   RefreshCw,
   ShieldCheck,
   Sliders,
-  Sparkles,
   X,
 } from 'lucide-react';
 import type {
   CosmicFeaturesConfig,
-  RapBattleStyle,
   SubscriptionEntitlementState,
   SubscriptionPlanId,
-  UsageQuotaSnapshot,
 } from '../types/cosmic.ts';
 import {
-  FREE_BADMASH_TEXT_LIMIT_COUNT,
-  FREE_BADMASH_VOICE_LIMIT_MS,
-  FREE_LIVE_DATA_DAILY_LIMIT,
-  FREE_NORMAL_TEXT_LIMIT_MS,
-  FREE_NORMAL_VOICE_LIMIT_MS,
   getSubscriptionPlanById,
   SUBSCRIPTION_PERKS,
   SUBSCRIPTION_PLANS,
@@ -33,7 +25,6 @@ interface SubscriptionModalProps {
   open: boolean;
   entitlement: SubscriptionEntitlementState;
   isPremium: boolean;
-  usageQuota: UsageQuotaSnapshot;
   features: CosmicFeaturesConfig;
   upgradeReason: string | null;
   billingBusy: boolean;
@@ -45,20 +36,6 @@ interface SubscriptionModalProps {
   onRestorePurchases: () => Promise<void>;
   onUpdateFeatures: (patch: Partial<CosmicFeaturesConfig>) => void;
 }
-
-function formatDurationUsed(usedMs: number, limitMs: number): string {
-  const usedMin = Math.floor(usedMs / 60_000);
-  const limitMin = Math.round(limitMs / 60_000);
-  return `${usedMin}m / ${limitMin}m`;
-}
-
-const RAP_STYLES: Array<{ value: RapBattleStyle; label: string }> = [
-  { value: 'tapori', label: 'Mumbai Tapori' },
-  { value: 'comedy', label: 'Comedy' },
-  { value: 'attitude', label: 'Swag Attitude' },
-  { value: 'freestyle', label: 'Freestyle' },
-  { value: 'friendly', label: 'Friendly' },
-];
 
 const PRO_CUSTOM_TOGGLES: Array<{
   key: Exclude<keyof CosmicFeaturesConfig, 'rapBattleStyle' | 'speechRate'>;
@@ -77,7 +54,6 @@ export function SubscriptionModal({
   open,
   entitlement,
   isPremium,
-  usageQuota,
   features,
   upgradeReason,
   billingBusy,
@@ -161,55 +137,6 @@ export function SubscriptionModal({
               {billingErrorMessage}
             </div>
           )}
-
-          {/* Daily Quota Overview */}
-          <section className="rounded-xl border border-white/10 bg-[#090d18] p-3.5">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <h3 className="text-xs font-bold tracking-wider text-slate-200 uppercase">
-                {isPremium ? 'Your Unlimited Pro Access' : "Today's Free Usage Limits"}
-              </h3>
-              <span className="font-mono text-[11px] text-slate-400">
-                {isPremium ? 'All caps removed' : 'Ads: 4m Normal / 3m Badmash'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
-              <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                <div className="text-[11px] text-slate-400">Normal Text</div>
-                <div className="mt-0.5 font-mono font-semibold text-sky-200">
-                  {isPremium ? 'Unlimited' : formatDurationUsed(usageQuota.normalTextMs, FREE_NORMAL_TEXT_LIMIT_MS)}
-                </div>
-              </div>
-              <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                <div className="text-[11px] text-slate-400">Normal Voice</div>
-                <div className="mt-0.5 font-mono font-semibold text-sky-200">
-                  {isPremium ? 'Unlimited' : formatDurationUsed(usageQuota.normalVoiceMs, FREE_NORMAL_VOICE_LIMIT_MS)}
-                </div>
-              </div>
-              <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                <div className="text-[11px] text-slate-400">Badmash Text</div>
-                <div className="mt-0.5 font-mono font-semibold text-rose-200">
-                  {isPremium
-                    ? 'Unlimited'
-                    : `${usageQuota.badmashTextCount} / ${FREE_BADMASH_TEXT_LIMIT_COUNT} msgs`}
-                </div>
-              </div>
-              <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                <div className="text-[11px] text-slate-400">Badmash Voice</div>
-                <div className="mt-0.5 font-mono font-semibold text-rose-200">
-                  {isPremium ? 'Unlimited' : formatDurationUsed(usageQuota.badmashVoiceMs, FREE_BADMASH_VOICE_LIMIT_MS)}
-                </div>
-              </div>
-              <div className="col-span-2 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 sm:col-span-1">
-                <div className="text-[11px] text-slate-400">Live Data</div>
-                <div className="mt-0.5 font-mono font-semibold text-emerald-200">
-                  {isPremium
-                    ? 'Unlimited'
-                    : `${usageQuota.liveSearchCount} / ${FREE_LIVE_DATA_DAILY_LIMIT}`}
-                </div>
-              </div>
-            </div>
-          </section>
 
           {/* Plans + Benefits Two-Column Grid on Desktop */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -358,36 +285,6 @@ export function SubscriptionModal({
                   </button>
                 );
               })}
-            </div>
-
-            {/* Rap Battle Style */}
-            <div className="mt-4 border-t border-white/10 pt-3.5">
-              <div>
-                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                  <Sparkles className="h-3.5 w-3.5 text-rose-400" />
-                  <span>Rap Battle Style</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {RAP_STYLES.map((style) => {
-                    const active = features.rapBattleStyle === style.value;
-                    return (
-                      <button
-                        key={style.value}
-                        type="button"
-                        disabled={!isPremium}
-                        onClick={() => onUpdateFeatures({ rapBattleStyle: style.value })}
-                        className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-60 ${
-                          active
-                            ? 'border-rose-400/60 bg-rose-500/20 text-rose-100'
-                            : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25'
-                        }`}
-                      >
-                        {style.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
             </div>
           </section>
         </div>

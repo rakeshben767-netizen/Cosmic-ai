@@ -222,6 +222,55 @@
         "actionTaken",
         "createdAt"
       ]
+    },
+    "DailyUsageQuota": {
+      "title": "DailyUsageQuota",
+      "description": "Monotonic 24-hour daily usage counters per authenticated user so limits survive clear data and reinstalls.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "normalTextMs": {
+          "type": "integer"
+        },
+        "normalVoiceMs": {
+          "type": "integer"
+        },
+        "badmashTextCount": {
+          "type": "integer"
+        },
+        "badmashVoiceMs": {
+          "type": "integer"
+        },
+        "liveSearchCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "normalTextMs",
+        "normalVoiceMs",
+        "badmashTextCount",
+        "badmashVoiceMs",
+        "liveSearchCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -240,6 +289,10 @@
     "/users/{userId}/safetyReports/{reportId}": {
       "schema": { "$ref": "#/entities/SafetyReport" },
       "description": "User's reported or blocked AI message records."
+    },
+    "/users/{userId}/dailyUsage/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyUsageQuota" },
+      "description": "Persistent 24-hour monotonic usage quota counters for the authenticated account."
     }
   }
 }

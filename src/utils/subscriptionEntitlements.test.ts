@@ -11,8 +11,13 @@ import {
   FREE_LIVE_DATA_DAILY_LIMIT,
   FREE_NORMAL_TEXT_LIMIT_MS,
   FREE_NORMAL_VOICE_LIMIT_MS,
+  getTrustedNowMs,
+  loadCachedAuthProfile,
   loadStoredEntitlement,
+  mergeUsageQuotas,
+  saveCachedAuthProfile,
   saveStoredEntitlement,
+  setTrustedClockOffset,
   SUBSCRIPTION_PERKS,
   SUBSCRIPTION_PLANS,
 } from './subscriptionEntitlements.ts';
@@ -73,6 +78,73 @@ describe('subscriptionEntitlements plans, free quotas & Pro unlock', () => {
     const q1 = addQuotaUsage(createDefaultUsageQuota(day1), { badmashTextDelta: 15 }, day1);
     const q2 = addQuotaUsage(q1, { badmashTextDelta: 1 }, day2);
     assert.equal(q2.badmashTextCount, 1);
+  });
+
+  it('merges local wiped quota with cloud quota monotonically without losing used time', () => {
+    const now = new Date('2026-12-01T14:00:00').getTime();
+    const wipedLocal = createDefaultUsageQuota(now);
+    const cloudSaved = addQuotaUsage(
+      createDefaultUsageQuota(now),
+      {
+        normalTextDeltaMs: 18 * 60_000,
+        normalVoiceDeltaMs: 12 * 60_000,
+        badmashTextDelta: 11,
+        badmashVoiceDeltaMs: 7 * 60_000,
+        liveSearchDelta: 4,
+      },
+      now,
+    );
+
+    const merged = mergeUsageQuotas(wipedLocal, cloudSaved, now);
+    assert.equal(merged.normalTextMs, 18 * 60_000);
+    assert.equal(merged.normalVoiceMs, 12 * 60_000);
+    assert.equal(merged.badmashTextCount, 11);
+    assert.equal(merged.badmashVoiceMs, 7 * 60_000);
+    assert.equal(merged.liveSearchCount, 4);
+
+    // Yesterday's cloud snapshot resets cleanly on today's date
+    const tomorrow = now + 24 * 60 * 60 * 1000;
+    const nextDay = mergeUsageQuotas(null, cloudSaved, tomorrow);
+    assert.equal(nextDay.normalTextMs, 0);
+    assert.equal(nextDay.badmashTextCount, 0);
+  });
+
+  it('hydrates cached auth profile synchronously and clears cleanly on sign-out', () => {
+    const store = createMemStorage();
+    assert.equal(loadCachedAuthProfile(store), null);
+
+    saveCachedAuthProfile(
+      {
+        uid: 'user_123',
+        displayName: 'Ramesh',
+        email: 'ramesh@example.com',
+        phoneNumber: null,
+        photoURL: null,
+        provider: 'google',
+        subscriptionTier: 'free',
+        ageAcknowledged15Plus: true,
+      },
+      store,
+    );
+
+    const hydrated = loadCachedAuthProfile(store);
+    assert.equal(hydrated?.uid, 'user_123');
+    assert.equal(hydrated?.displayName, 'Ramesh');
+    assert.equal(hydrated?.provider, 'google');
+
+    saveCachedAuthProfile(null, store);
+    assert.equal(loadCachedAuthProfile(store), null);
+  });
+
+  it('adjusts trusted clock offset when client time diverges by more than 15 seconds', () => {
+    const fakeClientNow = 1_700_000_000_000;
+    const realServerNow = fakeClientNow + 86_400_000; // +24h ahead of tampered client clock
+    setTrustedClockOffset(realServerNow, fakeClientNow);
+    const trusted = getTrustedNowMs();
+    assert.ok(trusted > Date.now() + 80_000_000);
+
+    // Reset clock offset cleanly
+    setTrustedClockOffset(Date.now(), Date.now());
   });
 
   it('ignores expired or tokenless entitlements on load', () => {

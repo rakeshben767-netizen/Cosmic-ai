@@ -43,6 +43,9 @@ import androidx.webkit.WebViewAssetLoader
 import com.cosmicai.ads.UnityAdsManager
 import com.cosmicai.billing.PlayBillingManager
 import com.cosmicai.bridge.CosmicNativeBridge
+import com.cosmicai.security.CosmicAssetVault
+import com.cosmicai.security.CosmicSecurityGuard
+import com.cosmicai.security.SecurityReport
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
@@ -53,8 +56,9 @@ import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
     private lateinit var rootContainer: FrameLayout
+    private var isSecurityBlocked: Boolean = false
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var authPopupDialog: Dialog? = null
     private var authPopupWebView: WebView? = null
@@ -94,11 +98,19 @@ class MainActivity : AppCompatActivity() {
         applyFullScreenMode()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        WebView.setWebContentsDebuggingEnabled(false)
+
+        val initialSecurity = CosmicSecurityGuard.verify(this)
+        if (!initialSecurity.secure) {
+            showSecurityShieldScreen(initialSecurity)
+            return
+        }
+
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/") { path ->
                 val cleanPath = if (path.isEmpty() || path == "/") "index.html" else path.trimStart('/')
                 try {
-                    val stream = assets.open("cosmic/$cleanPath")
+                    val stream = CosmicAssetVault.openStream(this@MainActivity, cleanPath) ?: return@addPathHandler null
                     val mimeType = when {
                         cleanPath.endsWith(".html") -> "text/html"
                         cleanPath.endsWith(".js") || cleanPath.endsWith(".mjs") -> "application/javascript"
@@ -121,7 +133,7 @@ class MainActivity : AppCompatActivity() {
             }
             .build()
 
-        webView = WebView(this).apply {
+        val activeWebView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0c1220"))
             settings.apply {
                 javaScriptEnabled = true
@@ -141,11 +153,12 @@ class MainActivity : AppCompatActivity() {
                 "CosmicAndroidBridge"
             )
         }
+        webView = activeWebView
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#060913"))
             addView(
-                webView,
+                activeWebView,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
@@ -172,7 +185,7 @@ class MainActivity : AppCompatActivity() {
         observeUnityAds()
         observePlayBilling()
 
-        webView.webViewClient = object : WebViewClient() {
+        activeWebView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pushUnityStateToWebView()
@@ -206,7 +219,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        webView.webChromeClient = object : WebChromeClient() {
+        activeWebView.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -385,8 +398,9 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
+                val active = webView
+                if (active != null && active.canGoBack()) {
+                    active.goBack()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -394,7 +408,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl("https://appassets.androidplatform.net/index.html")
+        activeWebView.loadUrl("https://appassets.androidplatform.net/index.html")
     }
 
     fun hasPermission(perm: String): Boolean {
@@ -425,7 +439,7 @@ class MainActivity : AppCompatActivity() {
                     pendingSnackbarMessages.addLast(message)
                 }
                 val quoted = JSONObject.quote(message)
-                webView.evaluateJavascript(
+                webView?.evaluateJavascript(
                     "window.__onCosmicUnityAdsMessage && window.__onCosmicUnityAdsMessage($quoted);",
                     null
                 )
@@ -434,7 +448,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             UnityAdsManager.ruleEvents.collect { event ->
                 val payload = event.toJson().toString()
-                webView.evaluateJavascript(
+                webView?.evaluateJavascript(
                     "window.__onCosmicUnityAdsRuleEvent && window.__onCosmicUnityAdsRuleEvent($payload);",
                     null
                 )
@@ -449,7 +463,7 @@ class MainActivity : AppCompatActivity() {
             ) { _, _, _, _ ->
                 UnityAdsManager.getSnapshotJson().toString()
             }.collect { snapshotJson ->
-                webView.evaluateJavascript(
+                webView?.evaluateJavascript(
                     "window.__onCosmicUnityAdsState && window.__onCosmicUnityAdsState($snapshotJson);",
                     null
                 )
@@ -461,7 +475,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             PlayBillingManager.billingEvents.collect { event ->
                 val payload = event.toString()
-                webView.evaluateJavascript(
+                webView?.evaluateJavascript(
                     "window.__onCosmicPlayBillingEvent && window.__onCosmicPlayBillingEvent($payload);",
                     null
                 )
@@ -471,7 +485,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun pushUnityStateToWebView() {
         val snapshotJson = UnityAdsManager.getSnapshotJson().toString()
-        webView.evaluateJavascript(
+        webView?.evaluateJavascript(
             "window.__onCosmicUnityAdsState && window.__onCosmicUnityAdsState($snapshotJson);",
             null
         )
@@ -583,17 +597,93 @@ class MainActivity : AppCompatActivity() {
     private fun dispatchNativeGoogleResult(payload: JSONObject) {
         val json = payload.toString()
         runOnUiThread {
-            webView.evaluateJavascript(
+            webView?.evaluateJavascript(
                 "window.__onCosmicNativeGoogleSignIn && window.__onCosmicNativeGoogleSignIn($json);",
                 null
             )
         }
     }
 
+    private fun showSecurityShieldScreen(report: SecurityReport) {
+        isSecurityBlocked = true
+        dismissAuthPopup()
+        webView?.stopLoading()
+        webView?.destroy()
+        webView = null
+
+        val dp = resources.displayMetrics.density
+        val padH = (24 * dp).toInt()
+        val padV = (32 * dp).toInt()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#060913"))
+            setPadding(padH, padV, padH, padV)
+
+            val badge = TextView(this@MainActivity).apply {
+                text = "COSMIC SECURITY SHIELD"
+                setTextColor(Color.parseColor("#F87171"))
+                textSize = 12f
+                letterSpacing = 0.14f
+                gravity = Gravity.CENTER
+            }
+            val title = TextView(this@MainActivity).apply {
+                text = "App Integrity Check Failed"
+                setTextColor(Color.WHITE)
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setPadding(0, (12 * dp).toInt(), 0, (10 * dp).toInt())
+            }
+            val detail = TextView(this@MainActivity).apply {
+                text = report.userMessage
+                    ?: "Unsupported tampering, debugger, or modified bundle detected."
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, (24 * dp).toInt())
+            }
+            val closeBtn = Button(this@MainActivity).apply {
+                text = "Close App"
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#EF4444"))
+                setOnClickListener { finishAffinity() }
+            }
+
+            addView(badge)
+            addView(title)
+            addView(detail)
+            addView(closeBtn)
+        }
+
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#060913"))
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        setContentView(rootContainer)
+    }
+
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
         applyFullScreenMode()
+
+        val security = CosmicSecurityGuard.verify(this)
+        if (!security.secure) {
+            showSecurityShieldScreen(security)
+            return
+        }
+        if (isSecurityBlocked || webView == null) {
+            return
+        }
+
         UnityAdsManager.attachActivity(this)
         PlayBillingManager.attachActivity(this)
         while (true) {
@@ -605,11 +695,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         isActivityResumed = false
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+            // ignore
+        }
         super.onPause()
+    }
+
+    override fun onStop() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+            // ignore
+        }
+        super.onStop()
     }
 
     private fun scheduleAuthPopupDismiss() {
         runOnUiThread {
+            if (!::rootContainer.isInitialized) return@runOnUiThread
             pendingPopupDismissRunnable?.let { rootContainer.removeCallbacks(it) }
             try {
                 authPopupDialog?.hide()
@@ -624,9 +729,15 @@ class MainActivity : AppCompatActivity() {
 
     fun dismissAuthPopup() {
         runOnUiThread {
-            pendingPopupDismissRunnable?.let { rootContainer.removeCallbacks(it) }
+            if (::rootContainer.isInitialized) {
+                pendingPopupDismissRunnable?.let { rootContainer.removeCallbacks(it) }
+            }
             pendingPopupDismissRunnable = null
-            CookieManager.getInstance().flush()
+            try {
+                CookieManager.getInstance().flush()
+            } catch (_: Exception) {
+                // ignore
+            }
             try {
                 authPopupDialog?.dismiss()
             } catch (_: Exception) {
@@ -642,7 +753,8 @@ class MainActivity : AppCompatActivity() {
         dismissAuthPopup()
         UnityAdsManager.detachActivity(this)
         PlayBillingManager.detachActivity(this)
-        webView.destroy()
+        webView?.destroy()
+        webView = null
         super.onDestroy()
     }
 }

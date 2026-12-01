@@ -29,9 +29,6 @@ export function PrivacyPolicyModal({
               <h2 className="font-display text-base font-bold text-white">
                 Privacy &amp; Play Data Safety
               </h2>
-              <p className="font-mono text-[11px] text-slate-400">
-                com.cosmicai.app · Effective Nov 29, 2026
-              </p>
             </div>
           </div>
           <button
@@ -46,28 +43,8 @@ export function PrivacyPolicyModal({
 
         <div className="cosmic-scroll space-y-4 overflow-y-auto px-5 py-4 text-xs leading-relaxed text-slate-300">
           <section>
-            <h3 className="mb-1 font-semibold text-sky-300">1. Voice &amp; Text Processing</h3>
-            <p>
-              Messages and active voice audio you submit are sent securely over HTTPS/WSS to our
-              backend server for AI response generation and live web search. Microphone audio is
-              captured only while Voice Mode or voice dictation is turned on.
-            </p>
-          </section>
-
-          <section>
             <h3 className="mb-1 font-semibold text-sky-300">
-              2. Advertising ID &amp; Unity Ads
-            </h3>
-            <p>
-              COSMIC AI uses Unity Ads to show rewarded ads. Unity Ads may access the Android
-              Advertising ID (AD_ID) and device interaction signals to serve ads and prevent
-              invalid traffic.
-            </p>
-          </section>
-
-          <section>
-            <h3 className="mb-1 font-semibold text-sky-300">
-              3. Permissions (Microphone &amp; Contacts)
+              1. Permissions (Microphone &amp; Contacts)
             </h3>
             <p>
               Microphone access powers live voice chat; Contacts access runs strictly on-device when
@@ -78,18 +55,7 @@ export function PrivacyPolicyModal({
 
           <section>
             <h3 className="mb-1 font-semibold text-sky-300">
-              4. Firebase Auth, Analytics &amp; Cloud Sync
-            </h3>
-            <p>
-              Email Sign-Up &amp; Sign-In syncs chat history and subscription status to your private
-              Firebase record. Analytics and error telemetry monitor app stability and reduce
-              crashes.
-            </p>
-          </section>
-
-          <section>
-            <h3 className="mb-1 font-semibold text-sky-300">
-              5. Age Guidance (15+ for Badmash Mode)
+              2. Age Guidance (15+ for Badmash Mode)
             </h3>
             <p>
               COSMIC AI is intended for ages 13+, and Badmash Mode carries a{' '}
@@ -99,7 +65,7 @@ export function PrivacyPolicyModal({
           </section>
 
           <section>
-            <h3 className="mb-1 font-semibold text-sky-300">6. Support &amp; Data Deletion</h3>
+            <h3 className="mb-1 font-semibold text-sky-300">3. Support &amp; Data Deletion</h3>
             <p>
               Use Account &amp; Data Controls anytime to delete your account and clear all local and
               cloud chat history, or contact{' '}

@@ -180,6 +180,40 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidDailyUsage(data, userId, dateKey) {
+      return data.keys().hasAll([
+        'userId',
+        'dateKey',
+        'normalTextMs',
+        'normalVoiceMs',
+        'badmashTextCount',
+        'badmashVoiceMs',
+        'liveSearchCount',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId',
+        'dateKey',
+        'normalTextMs',
+        'normalVoiceMs',
+        'badmashTextCount',
+        'badmashVoiceMs',
+        'liveSearchCount',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.userId is string && data.userId == userId && isValidId(data.userId)
+      && data.dateKey is string && data.dateKey == dateKey && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      && data.normalTextMs is int && data.normalTextMs >= 0 && data.normalTextMs <= 86400000
+      && data.normalVoiceMs is int && data.normalVoiceMs >= 0 && data.normalVoiceMs <= 86400000
+      && data.badmashTextCount is int && data.badmashTextCount >= 0 && data.badmashTextCount <= 10000
+      && data.badmashVoiceMs is int && data.badmashVoiceMs >= 0 && data.badmashVoiceMs <= 86400000
+      && data.liveSearchCount is int && data.liveSearchCount >= 0 && data.liveSearchCount <= 10000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // Pillar 6: PII Isolation — only the authenticated owner can read/write their profile
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -285,6 +319,32 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+      }
+
+      // Monotonic 24-Hour Daily Usage Quotas (survives Clear Data / Uninstall; never decrements or deletes)
+      match /dailyUsage/{dateKey} {
+        allow get: if isValidId(userId) && isValidId(dateKey) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(dateKey)
+          && isOwner(userId)
+          && isValidDailyUsage(incoming(), userId, dateKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(dateKey)
+          && isOwner(userId)
+          && isValidDailyUsage(incoming(), userId, dateKey)
+          && incoming().userId == existing().userId
+          && incoming().dateKey == existing().dateKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().normalTextMs >= existing().normalTextMs
+          && incoming().normalVoiceMs >= existing().normalVoiceMs
+          && incoming().badmashTextCount >= existing().badmashTextCount
+          && incoming().badmashVoiceMs >= existing().badmashVoiceMs
+          && incoming().liveSearchCount >= existing().liveSearchCount;
+        allow delete: if false;
       }
     }
   }

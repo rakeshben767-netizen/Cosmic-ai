@@ -16,6 +16,7 @@ import com.android.billingclient.api.QueryPurchasesParams
 import com.android.billingclient.api.acknowledgePurchase
 import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
+import com.cosmicai.security.CosmicSecurityGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -161,6 +162,18 @@ object PlayBillingManager {
                 put("message", "Active Android screen unavailable for Google Play Billing.")
             }
 
+        if (CosmicSecurityGuard.isCompromised(activity)) {
+            emitEvent(
+                "purchase_error",
+                productId = productId,
+                message = "Security integrity check failed. Billing disabled on modified environments."
+            )
+            return JSONObject().apply {
+                put("ok", false)
+                put("message", "Security integrity check failed.")
+            }
+        }
+
         val client = billingClient
         if (client == null || !isConnected) {
             appContext?.let { initialize(it) }
@@ -260,6 +273,15 @@ object PlayBillingManager {
     }
 
     private suspend fun processPurchase(purchase: Purchase) {
+        val ctx = appContext
+        if (ctx != null && CosmicSecurityGuard.isCompromised(ctx)) {
+            emitEvent(
+                "purchase_error",
+                productId = purchase.products.firstOrNull(),
+                message = "Security check rejected purchase processing in modified environment."
+            )
+            return
+        }
         if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
             if (!purchase.isAcknowledged) {
                 acknowledgePurchaseInternal(purchase)

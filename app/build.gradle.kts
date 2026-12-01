@@ -1,12 +1,37 @@
+import java.io.File
+import java.io.FileInputStream
+import java.security.KeyStore
+import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
 }
 
+fun computeKeystoreSha256(storeFile: File?, storePass: String?, alias: String?): String {
+    if (storeFile == null || !storeFile.exists() || storePass.isNullOrEmpty() || alias.isNullOrEmpty()) {
+        return ""
+    }
+    return try {
+        val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+        FileInputStream(storeFile).use { fis ->
+            ks.load(fis, storePass.toCharArray())
+        }
+        val cert = ks.getCertificate(alias) ?: return ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        digest.joinToString("") { "%02X".format(it) }
+    } catch (_: Exception) {
+        ""
+    }
+}
+
 android {
     namespace = "com.cosmicai.app"
     compileSdk = 35
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.cosmicai.app"
@@ -14,6 +39,7 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.0.1"
+        buildConfigField("String", "EXPECTED_CERT_SHA256", "\"\"")
     }
 
     signingConfigs {
@@ -30,7 +56,20 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debug")
+            val debugCfg = signingConfigs.getByName("debug")
+            signingConfig = debugCfg
+            val expectedSha = computeKeystoreSha256(
+                debugCfg.storeFile,
+                debugCfg.storePassword,
+                debugCfg.keyAlias
+            )
+            buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedSha\"")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
         release {
             isMinifyEnabled = true
