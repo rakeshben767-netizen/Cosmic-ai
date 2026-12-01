@@ -35,7 +35,6 @@ import type { TranscriptEntry } from './types/cosmic.ts';
 import { classifyLatency } from './utils/latency.ts';
 import { detectResponseMood, MOOD_VISUAL_PROFILES } from './utils/responseMood.ts';
 import {
-  canUseTextMessage,
   canUseVoiceSession,
   getSubscriptionPlanById,
 } from './utils/subscriptionEntitlements.ts';
@@ -95,7 +94,6 @@ export default function App() {
     powerOnAdNotice,
     lastAdRuleEvent,
     adElapsedActiveMs,
-    activeAdIntervalSec,
     sessionDurationMs,
     sessionDurationState,
     bridgeRuntime,
@@ -344,7 +342,6 @@ export default function App() {
   };
 
   const latencyStatus = classifyLatency(diagnostics.backendLatencyMs, isLive);
-  const textQuotaStatus = canUseTextMessage(usageQuota, mode, isPremium);
   const voiceQuotaStatus = canUseVoiceSession(usageQuota, mode, isPremium);
   const voiceRemainingMin = Math.ceil(voiceQuotaStatus.remainingMs / 60_000);
   const voiceLimitMin = Math.round(voiceQuotaStatus.limitMs / 60_000);
@@ -457,22 +454,22 @@ export default function App() {
           className="relative z-10 flex h-full w-full flex-col overflow-hidden"
         >
           {/* Futuristic Top Bar (Matches Screenshot Layout: Top-Left History, Center Brand/Mode, Top-Right New Chat + Options) */}
-          <header className="shrink-0 border-b border-white/8 bg-[#070b15]/75 px-3 py-2.5 backdrop-blur-md sm:px-5">
-            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2">
-              {/* Top-Left: Chat History Drawer Trigger + Brand */}
-              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <header className="relative z-30 shrink-0 border-b border-white/8 bg-[#070b15]/75 px-2.5 py-2 backdrop-blur-md sm:px-5 sm:py-2.5">
+            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-1 sm:gap-2">
+              {/* Top-Left: Chat History Drawer Trigger + Brand (Brand label hidden on narrow mobile to prevent mode-switch collision) */}
+              <div className="flex min-w-0 items-center gap-1.5 overflow-hidden sm:gap-2">
                 <button
                   type="button"
                   onClick={() => setHistoryModalOpen(true)}
                   data-testid="history-button"
                   aria-label="Open Chat History"
                   title="Chat History"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-11 sm:w-11"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
                 >
                   {/* Clean two-line futuristic drawer icon matching reference screenshot */}
                   <svg
                     viewBox="0 0 24 24"
-                    className="h-5 w-5"
+                    className="h-4 w-4 sm:h-5 sm:w-5"
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="2.1"
@@ -486,7 +483,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleHiddenBrandTap}
-                  className="font-display cursor-pointer whitespace-nowrap text-left text-xs font-bold tracking-[0.08em] text-white uppercase sm:text-base sm:tracking-[0.12em]"
+                  className="font-display hidden cursor-pointer whitespace-nowrap text-left text-sm font-bold tracking-[0.12em] text-white uppercase md:inline-block sm:text-base"
                 >
                   COSMIC AI
                 </button>
@@ -504,7 +501,7 @@ export default function App() {
                     if (isBadmash) toggleBadmashMode();
                   }}
                   data-testid={!isBadmash ? 'badmash-mode-toggle' : 'normal-mode-btn'}
-                  className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition-all sm:px-3 sm:text-xs ${
+                  className={`flex min-h-[32px] items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold whitespace-nowrap transition-all sm:min-h-[34px] sm:px-3 sm:text-xs ${
                     !isBadmash
                       ? 'bg-sky-500/25 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
                       : 'text-slate-400 hover:text-slate-200'
@@ -520,7 +517,7 @@ export default function App() {
                     if (!isBadmash) toggleBadmashMode();
                   }}
                   data-testid={isBadmash ? 'badmash-mode-toggle' : 'badmash-mode-btn'}
-                  className={`flex min-h-[34px] items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap transition-all sm:px-3 sm:text-xs ${
+                  className={`flex min-h-[32px] items-center gap-1 rounded-lg px-1.5 text-[11px] font-semibold whitespace-nowrap transition-all sm:min-h-[34px] sm:px-3 sm:text-xs ${
                     isBadmash
                       ? 'bg-gradient-to-r from-rose-600/40 to-violet-600/40 text-rose-100 shadow-[0_0_14px_rgba(244,63,94,0.3)]'
                       : 'text-slate-400 hover:text-slate-200'
@@ -529,7 +526,7 @@ export default function App() {
                   <Flame className="h-3.5 w-3.5 text-rose-400" />
                   <span>Badmash</span>
                   {isBadmash && (
-                    <span className="rounded bg-rose-500/30 px-1 font-mono text-[9px] text-rose-200">
+                    <span className="rounded bg-rose-500/30 px-1 font-mono text-[8px] text-rose-200 sm:text-[9px]">
                       15+
                     </span>
                   )}
@@ -557,7 +554,7 @@ export default function App() {
                   data-testid="header-pro-button"
                   aria-label={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
                   title={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
-                  className={`flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-bold transition-colors sm:h-10 sm:px-2.5 ${
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center gap-1 rounded-full border text-[11px] font-bold transition-colors sm:h-10 sm:w-auto sm:px-2.5 ${
                     isPremium
                       ? 'border-amber-400/55 bg-amber-500/20 text-amber-200'
                       : 'border-amber-400/40 bg-amber-500/12 text-amber-200 hover:bg-amber-500/25'
@@ -575,11 +572,11 @@ export default function App() {
                   }}
                   data-testid="header-signin-button"
                   aria-label={userProfile ? `Account ${userProfile.displayName}` : 'Sign In'}
-                  title={userProfile ? `${userProfile.displayName} (Synced)` : 'Sign In with Email'}
-                  className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 ${
+                  title={userProfile ? `${userProfile.displayName} (Account)` : 'Sign In with Email'}
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border text-xs font-semibold transition-colors sm:h-10 sm:w-auto ${
                     userProfile
-                      ? 'border-emerald-400/40 bg-emerald-500/12 px-2 text-emerald-100 hover:border-emerald-300/60'
-                      : 'border-sky-400/45 bg-sky-500/15 px-2.5 text-sky-100 hover:border-sky-300/70 hover:bg-sky-500/25'
+                      ? 'border-emerald-400/40 bg-emerald-500/12 p-0 text-emerald-100 hover:border-emerald-300/60 sm:px-2'
+                      : 'border-sky-400/45 bg-sky-500/15 p-0 text-sky-100 hover:border-sky-300/70 hover:bg-sky-500/25 sm:px-2.5'
                   }`}
                 >
                   {userProfile ? (
@@ -603,7 +600,7 @@ export default function App() {
                   ) : (
                     <>
                       <LogIn className="h-3.5 w-3.5 text-sky-300" />
-                      <span className="whitespace-nowrap">Sign In</span>
+                      <span className="hidden whitespace-nowrap sm:inline">Sign In</span>
                     </>
                   )}
                 </button>
@@ -617,7 +614,7 @@ export default function App() {
                   data-testid="new-chat-button"
                   aria-label="New Chat"
                   title="Start New Chat"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-100 transition-colors hover:border-sky-400/50 hover:bg-white/10 sm:h-10 sm:w-10"
                 >
                   <SquarePen className="h-4 w-4" />
                 </button>
@@ -627,17 +624,24 @@ export default function App() {
                   onClick={() => setMoreMenuOpen((prev) => !prev)}
                   data-testid="chat-more-options-button"
                   aria-label="More options"
+                  aria-expanded={moreMenuOpen}
                   title="More Options"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-white/25 hover:text-white sm:h-10 sm:w-10"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-slate-200 transition-colors hover:border-white/25 hover:text-white sm:h-10 sm:w-10"
                 >
                   <MoreVertical className="h-4 w-4" />
                 </button>
 
                 {moreMenuOpen && (
-                  <div
-                    role="menu"
-                    className="absolute top-12 right-0 z-40 w-56 rounded-2xl border border-white/15 bg-[#0b101e]/98 p-1.5 shadow-2xl backdrop-blur-lg"
-                  >
+                  <>
+                    <div
+                      aria-hidden="true"
+                      className="fixed inset-0 z-30"
+                      onClick={() => setMoreMenuOpen(false)}
+                    />
+                    <div
+                      role="menu"
+                      className="absolute top-10 right-0 z-40 w-56 rounded-2xl border border-white/15 bg-[#0b101e]/98 p-1.5 shadow-2xl backdrop-blur-lg sm:top-12"
+                    >
                     <button
                       type="button"
                       onClick={() => {
@@ -720,6 +724,7 @@ export default function App() {
                       <span>Privacy &amp; Data Safety</span>
                     </button>
                   </div>
+                  </>
                 )}
               </div>
             </div>
@@ -831,15 +836,11 @@ export default function App() {
               )}
 
               {!isPremium && (
-                <div className="flex items-center justify-between px-2 text-[11px] text-slate-400">
-                  <span className="font-mono">
-                    {isBadmash ? 'Badmash Text' : 'Normal Text'}: {textQuotaStatus.remainingLabel} ·{' '}
-                    {activeAdIntervalSec === 180 ? '3m Ads' : '4m Ads'}
-                  </span>
+                <div className="flex items-center justify-end px-2 text-[11px] text-slate-400">
                   <button
                     type="button"
                     onClick={() => openSubscriptionModal()}
-                    className="font-semibold text-amber-300 hover:text-amber-200"
+                    className="whitespace-nowrap font-semibold text-amber-300 hover:text-amber-200"
                   >
                     Remove Ads · Go Pro
                   </button>

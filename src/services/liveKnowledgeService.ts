@@ -354,19 +354,30 @@ Never invent prices, scores, temperatures, or dates if live data could not be ve
   let response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>> | null = null;
   let lastErr: unknown = null;
   for (const searchModel of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
-    try {
-      response = await ai.models.generateContent({
-        model: searchModel,
-        contents: searchPrompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-          abortSignal: signal,
-        },
-      });
-      break;
-    } catch (err) {
-      lastErr = err;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal.aborted) break;
+      try {
+        response = await ai.models.generateContent({
+          model: searchModel,
+          contents: searchPrompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            abortSignal: signal,
+          },
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransient =
+          /503|429|unavailable|high demand|overloaded|resource_exhausted|rate.?limit/i.test(msg);
+        if (!isTransient || attempt === 1 || signal.aborted) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 450 * (attempt + 1)));
+      }
     }
+    if (response || signal.aborted) break;
   }
   if (!response) {
     throw lastErr instanceof Error ? lastErr : new Error('Grounded search failed');

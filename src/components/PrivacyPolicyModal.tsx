@@ -19,7 +19,7 @@ export function PrivacyPolicyModal({
       aria-modal="true"
       aria-label="COSMIC AI Privacy Policy"
       data-testid="privacy-policy-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4"
     >
       <div className="flex max-h-[86vh] w-full max-w-lg flex-col rounded-2xl border border-white/15 bg-[#121625] text-slate-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
@@ -81,9 +81,9 @@ export function PrivacyPolicyModal({
               4. Firebase Auth, Analytics &amp; Cloud Sync
             </h3>
             <p>
-              Optional Google Sign-In or Phone Login syncs chat history and subscription status to
-              your private Firebase record. Analytics and error telemetry monitor app stability and
-              reduce crashes.
+              Email Sign-Up &amp; Sign-In syncs chat history and subscription status to your private
+              Firebase record. Analytics and error telemetry monitor app stability and reduce
+              crashes.
             </p>
           </section>
 

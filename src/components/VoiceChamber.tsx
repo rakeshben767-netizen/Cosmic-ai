@@ -141,7 +141,7 @@ export function VoiceChamber({
       />
 
       {/* Top Voice Chamber Bar */}
-      <header className="pointer-events-none fixed top-0 inset-x-0 z-20 flex flex-col gap-1.5 px-3 pt-3 pb-2 sm:px-6">
+      <header className="pointer-events-none fixed top-0 inset-x-0 z-30 flex flex-col gap-1.5 px-3 pt-3 pb-2 sm:px-6">
         <div className="flex items-center justify-between gap-2">
           <div className="pointer-events-auto flex items-center gap-2">
             <button
@@ -158,7 +158,7 @@ export function VoiceChamber({
             <button
               type="button"
               onClick={onHiddenBrandTap}
-              className="font-display cursor-pointer whitespace-nowrap text-sm font-bold tracking-[0.14em] text-white uppercase sm:text-base"
+              className="font-display hidden cursor-pointer whitespace-nowrap text-sm font-bold tracking-[0.14em] text-white uppercase md:inline-block sm:text-base"
             >
               COSMIC AI
             </button>
@@ -191,11 +191,12 @@ export function VoiceChamber({
               data-testid="latency-indicator"
               aria-label={`Network Ping ${latencyStatus.label} (${latencyStatus.meaning})`}
               title="Network Ping: Green = Best Net (<150ms), Yellow = Medium (150-350ms), Red = Low (>350ms)"
-              className="flex h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-[#0d101b]/85 px-2.5 font-mono text-[10px] tabular-nums sm:text-xs"
+              className="flex h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-[#0d101b]/85 px-2 font-mono text-[10px] tabular-nums sm:px-2.5 sm:text-xs"
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${latencyStatus.dotClass}`} />
               <span className={latencyStatus.textClass}>
-                {latencyStatus.label} · {latencyStatus.meaning}
+                {latencyStatus.label}
+                <span className="hidden sm:inline"> · {latencyStatus.meaning}</span>
               </span>
             </div>
 

@@ -23,7 +23,7 @@ export function PermissionDisclosureModal({
       aria-modal="true"
       aria-label={isMic ? 'Microphone Permission Disclosure' : 'Contacts Permission Disclosure'}
       data-testid="permission-disclosure-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-sky-400/35 bg-[#101627] p-5 text-slate-100 shadow-2xl">
         <div className="mb-3 flex items-center justify-between">

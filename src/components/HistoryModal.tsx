@@ -443,7 +443,7 @@ export function HistoryModal({
                       Sign In to Sync Chats
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      Save history with Google or Phone
+                      Save history with your Email account
                     </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950">

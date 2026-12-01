@@ -19,7 +19,7 @@ export function BadmashDisclaimerModal({
       aria-modal="true"
       aria-label="Badmash Mode 15+ Disclaimer"
       data-testid="badmash-disclaimer-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#150c1d] p-5 text-slate-100 shadow-2xl">
         <div className="mb-3 flex items-center justify-between gap-2">

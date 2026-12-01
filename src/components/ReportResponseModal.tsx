@@ -34,7 +34,7 @@ export function ReportResponseModal({
       aria-modal="true"
       aria-label="Report or Block AI Response"
       data-testid="report-response-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#121625] p-5 text-slate-100 shadow-2xl">
         <div className="mb-3 flex items-center justify-between">

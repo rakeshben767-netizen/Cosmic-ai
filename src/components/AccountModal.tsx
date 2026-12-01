@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
-  Cloud,
   Crown,
   LogOut,
   Mail,
@@ -31,7 +30,6 @@ export function AccountModal({
   open,
   userProfile,
   authLoading,
-  syncingCloud,
   isPremium = false,
   activePlanLabel = null,
   onOpenSubscription,
@@ -70,7 +68,7 @@ export function AccountModal({
       return 'Email/Password sign-up is not enabled yet in Firebase Console -> Authentication -> Sign-in method -> Email/Password.';
     }
     if (code === 'auth/email-already-in-use') {
-      return 'An account already exists with this email. Switch to Sign In below or use Google Sign-In.';
+      return 'An account already exists with this email. Switch to Sign In below.';
     }
     if (code === 'auth/invalid-email') {
       return 'Please enter a valid email address.';
@@ -176,7 +174,10 @@ export function AccountModal({
       aria-modal="true"
       aria-label="Account and Data Controls"
       data-testid="account-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#101627] text-slate-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
@@ -184,10 +185,10 @@ export function AccountModal({
             <UserCheck className="h-5 w-5 text-sky-400" />
             <div>
               <h2 className="font-display text-sm font-bold text-white">
-                {userProfile ? 'Account & Cloud Sync' : 'Sign In to COSMIC AI'}
+                {userProfile ? 'Account' : 'Sign In to COSMIC AI'}
               </h2>
               <p className="font-mono text-[10px] text-slate-400">
-                Email Account · Data Deletion
+                Email Account
               </p>
             </div>
           </div>
@@ -242,16 +243,7 @@ export function AccountModal({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                  <div className="flex items-center gap-1 text-slate-400">
-                    <Cloud className="h-3 w-3 text-sky-400" />
-                    <span>Cloud History</span>
-                  </div>
-                  <div className="mt-0.5 font-semibold text-slate-100">
-                    {syncingCloud ? 'Syncing...' : 'Enabled'}
-                  </div>
-                </div>
+              <div className="grid grid-cols-1 gap-2 text-[11px]">
                 <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2">
                   <div className="flex items-center gap-1 text-slate-400">
                     <Crown className="h-3 w-3 text-amber-300" />

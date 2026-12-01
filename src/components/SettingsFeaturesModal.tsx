@@ -157,8 +157,8 @@ export function SettingsFeaturesModal({
 
   if (section === 'diagnostics') {
     return (
-      <div className="fixed inset-0 z-30 flex items-center justify-end bg-black/45 p-3">
-        <div className="fixed top-4 right-4 left-4 z-40 flex items-center justify-between md:left-auto md:w-[420px]">
+      <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/45 p-3">
+        <div className="fixed top-4 right-4 left-4 z-[60] flex items-center justify-between md:left-auto md:w-[420px]">
           <button
             type="button"
             onClick={() => setSection('features')}
@@ -199,7 +199,7 @@ export function SettingsFeaturesModal({
 
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-3 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Cosmic AI Settings and Optional Features"

@@ -480,7 +480,7 @@ async function startServer() {
     if (!identity.uid) {
       res.status(401).json({
         ok: false,
-        error: 'Please sign in with Google or Phone before verifying your Play Store subscription.',
+        error: 'Please sign in to your account before verifying your Play Store subscription.',
       });
       return;
     }
@@ -659,8 +659,48 @@ async function startServer() {
       return rawMsg || 'Unable to generate Cosmic AI response.';
     };
 
+    const isTransientUpstreamError = (err: unknown): boolean => {
+      const raw = err instanceof Error ? err.message : String(err);
+      const readable = formatReadableChatError(err);
+      return /503|429|404|unavailable|high demand|overloaded|not found|resource_exhausted|quota|rate.?limit|etimedout|econnreset|timeout/i.test(
+        `${raw} ${readable}`,
+      );
+    };
+
+    const generateContentWithRetry = async (
+      modelName: string,
+      contents: Content[],
+    ) => {
+      let lastAttemptErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          return await ai.models.generateContent({
+            model: modelName,
+            contents,
+            config: {
+              systemInstruction,
+              tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
+            },
+          });
+        } catch (attemptErr) {
+          lastAttemptErr = attemptErr;
+          if (!isTransientUpstreamError(attemptErr) || attempt === 1) {
+            throw attemptErr;
+          }
+          const delayMs = 600 * (attempt + 1) + Math.floor(Math.random() * 250);
+          console.warn(
+            `[Cosmic Chat] Transient error on ${modelName} (attempt ${attempt + 1}), retrying in ${delayMs}ms...`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+      throw lastAttemptErr;
+    };
+
     try {
       let lastModelErr: unknown = null;
+      let sharedLiveKnowledge: Awaited<ReturnType<typeof searchLiveKnowledge>> | null = null;
+
       for (const modelName of textModelCandidates) {
         try {
           const contents: Content[] = [{ role: 'user', parts: [{ text: cleanedMessage }] }];
@@ -669,14 +709,7 @@ async function startServer() {
           let finalReply = '';
 
           for (let round = 0; round < 3; round++) {
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents,
-              config: {
-                systemInstruction,
-                tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
-              },
-            });
+            const response = await generateContentWithRetry(modelName, contents);
 
             const calls = response.functionCalls;
             if (!calls || calls.length === 0) {
@@ -703,6 +736,9 @@ async function startServer() {
                 const category = typeof args.category === 'string' ? args.category : 'general';
                 const searchResult = await searchLiveKnowledge(query, category, { ai });
                 latestLiveKnowledge = searchResult;
+                if (searchResult.ok) {
+                  sharedLiveKnowledge = searchResult;
+                }
                 responseParts.push({
                   functionResponse: {
                     id: callId,
@@ -758,18 +794,33 @@ async function startServer() {
           lastModelErr = new Error('Cosmic AI returned an empty response. Please try again.');
         } catch (modelErr) {
           lastModelErr = modelErr;
-          const rawErrStr = modelErr instanceof Error ? modelErr.message : String(modelErr);
           const errStr = formatReadableChatError(modelErr);
           console.warn(`[Cosmic Chat] Model ${modelName} failed: ${errStr}`);
-          const combinedErr = `${rawErrStr} ${errStr}`;
-          if (
-            !/503|429|404|unavailable|high demand|not found|resource_exhausted|quota|rate.?limit/i.test(
-              combinedErr,
-            )
-          ) {
+          if (!isTransientUpstreamError(modelErr)) {
             break;
           }
         }
+      }
+
+      if (sharedLiveKnowledge?.ok && sharedLiveKnowledge.summary) {
+        const headlineBullets = sharedLiveKnowledge.items
+          .slice(0, 3)
+          .map((item) => `• ${item.headline} (${item.source}, ${item.dateLabel})`)
+          .join('\n');
+        const groundedFallbackReply = headlineBullets
+          ? `${sharedLiveKnowledge.summary.split(' | Sources:')[0]}\n\n${headlineBullets}`
+          : sharedLiveKnowledge.summary;
+        res.json({
+          ok: true,
+          reply: groundedFallbackReply,
+          mode,
+          model: 'live-knowledge-fallback',
+          timestamp: Date.now(),
+          developerVerified,
+          liveKnowledge: sharedLiveKnowledge,
+          clientToolCalls: [],
+        });
+        return;
       }
 
       const finalMsg = formatReadableChatError(lastModelErr);
@@ -837,48 +888,60 @@ async function startServer() {
 
     let lastTtsError = 'TTS generation failed.';
     for (const modelName of ttsModels) {
-      try {
-        const ttsResponse = await ai.models.generateContent({
-          model: modelName,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: speakText,
-                  speechMetadata: {
-                    style: speechStyle,
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const ttsResponse = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: speakText,
+                    speechMetadata: {
+                      style: speechStyle,
+                    },
                   },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
                 },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
               },
             },
-          },
-        });
+          });
 
-        const inlineData = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-        if (!inlineData?.data) {
-          lastTtsError = `${modelName} returned no audio data.`;
-          continue;
+          const inlineData = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          if (!inlineData?.data) {
+            lastTtsError = `${modelName} returned no audio data.`;
+            break;
+          }
+
+          res.json({
+            ok: true,
+            audioBase64: inlineData.data,
+            mimeType: inlineData.mimeType || 'audio/wav',
+            voice: voiceName,
+          });
+          return;
+        } catch (err) {
+          lastTtsError = err instanceof Error ? err.message : 'TTS generation failed.';
+          console.warn(`[Cosmic TTS] ${modelName} error (attempt ${attempt + 1}):`, lastTtsError);
+          if (
+            attempt === 0 &&
+            /503|429|unavailable|high demand|overloaded|resource_exhausted|rate.?limit/i.test(
+              lastTtsError,
+            )
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            continue;
+          }
+          break;
         }
-
-        res.json({
-          ok: true,
-          audioBase64: inlineData.data,
-          mimeType: inlineData.mimeType || 'audio/wav',
-          voice: voiceName,
-        });
-        return;
-      } catch (err) {
-        lastTtsError = err instanceof Error ? err.message : 'TTS generation failed.';
-        console.warn(`[Cosmic TTS] ${modelName} error:`, lastTtsError);
       }
     }
 
