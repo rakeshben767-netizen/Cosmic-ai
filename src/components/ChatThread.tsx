@@ -20,6 +20,7 @@ import type {
   TranscriptEntry,
 } from '../types/cosmic.ts';
 import { getCosmicNativeBridge } from '../utils/androidBridge.ts';
+import { CosmicEmblemImage } from './CosmicEmblemImage.tsx';
 
 interface ChatThreadProps {
   messages: TranscriptEntry[];
@@ -502,10 +503,9 @@ export function ChatThread({
                     : 'border-sky-400/45 bg-sky-950/30 shadow-[0_0_45px_rgba(56,189,248,0.26)]'
                 }`}
               >
-                <img
-                  src="/assets/aistudio/IMG_20261129_155457_c3c357ce.png"
+                <CosmicEmblemImage
+                  mode={mode}
                   alt="COSMIC AI"
-                  draggable={false}
                   className="h-full w-full rounded-full object-cover"
                 />
               </div>

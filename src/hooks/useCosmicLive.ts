@@ -5,6 +5,8 @@ import {
   type ActionLogEntry,
   type AdResolutionOutcome,
   type AdTriggerType,
+  type AdminDashboardStats,
+  type AdminUserRecord,
   type AudioDiagnosticsSnapshot,
   type ConversationBucketKey,
   type ConversationChannel,
@@ -63,9 +65,11 @@ import {
   canUseVoiceSession,
   createDefaultUsageQuota,
   createFreeEntitlementState,
+  DAILY_LIMIT_REACHED_MESSAGE,
   formatLocalDateKey,
   getTrustedNowMs,
   isEntitlementCurrentlyActive,
+  isOwnerAdminEmail,
   loadCachedAuthProfile,
   loadStoredEntitlement,
   loadUserUsageQuota,
@@ -112,19 +116,27 @@ import {
   deleteAllUserDataAndAccount,
   deleteConversationFromCloud,
   ensureUserProfile,
+  fetchAllUsersForAdmin,
   fetchConversationsFromCloud,
   firebaseAuth,
   getCurrentUserIdToken,
   loadDailyQuotaFromCloud,
+  recordAdWatchInCloud,
   saveSafetyReportToCloud,
+  saveVerifiedSubscriptionReceiptToCloud,
   sendAccountPasswordReset,
+  sendOwnerVerificationEmail,
+  setUserBanStatusInCloud,
+  setUserPlanByAdminInCloud,
   signInWithEmailAccount,
   signInWithGoogleAccount,
   signOutFirebaseUser,
   signUpWithEmailAccount,
   subscribeAuthState,
+  subscribeToUserProfileStatus,
   syncConversationToCloud,
   syncDailyQuotaToCloud,
+  touchUserActivityInCloud,
 } from '../services/firebaseClient.ts';
 import { reportCosmicError, trackCosmicEvent } from '../services/telemetryService.ts';
 
@@ -441,7 +453,26 @@ export function useCosmicLive() {
     backendLatencyMs: null,
   }));
 
-  const isPremium = isEntitlementCurrentlyActive(entitlement);
+  const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
+  const [adminStats, setAdminStats] = useState<AdminDashboardStats>({
+    totalUsers: 0,
+    activeUsers: 0,
+    premiumUsers: 0,
+    totalAdsWatched: 0,
+    bannedUsers: 0,
+    flaggedUsers: 0,
+  });
+  const [adminLoading, setAdminLoading] = useState<boolean>(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminOwnerEmailVerified, setAdminOwnerEmailVerified] = useState<boolean>(() =>
+    Boolean(firebaseAuth.currentUser?.emailVerified),
+  );
+
+  const isOwner = isOwnerAdminEmail(userProfile?.email);
+  const isPremium = isEntitlementCurrentlyActive(entitlement) || isOwner;
+  const isAdFreeUnlimited = isPremium;
+  const isBanned = Boolean(userProfile?.isBanned && !isOwner);
+  const bannedReason = isBanned ? userProfile?.bannedReason ?? null : null;
 
   const modeRef = useRef<CosmicMode>(mode);
   const activeChannelRef = useRef<ConversationChannel>(activeChannel);
@@ -462,6 +493,9 @@ export function useCosmicLive() {
   });
   const entitlementRef = useRef<SubscriptionEntitlementState>(entitlement);
   const isPremiumRef = useRef<boolean>(isPremium);
+  const isOwnerRef = useRef<boolean>(isOwner);
+  const isBannedRef = useRef<boolean>(isBanned);
+  const bannedReasonRef = useRef<string | null>(bannedReason);
   const usageQuotaRef = useRef<UsageQuotaSnapshot>(usageQuota);
   const lastQuotaCloudSyncAtRef = useRef<number>(0);
   const sessionDurationStateRef = useRef<PersistedSessionDurationState>(sessionDurationState);
@@ -576,7 +610,9 @@ export function useCosmicLive() {
 
   useEffect(() => {
     entitlementRef.current = entitlement;
-    const active = isEntitlementCurrentlyActive(entitlement);
+    const ownerActive = isOwnerAdminEmail(userProfile?.email);
+    const active = isEntitlementCurrentlyActive(entitlement) || ownerActive;
+    isOwnerRef.current = ownerActive;
     isPremiumRef.current = active;
     if (active) {
       setPendingPowerOnUnlock(false);
@@ -584,7 +620,12 @@ export function useCosmicLive() {
       setAdSnackbarMessage(null);
       setAdElapsedActiveMs(0);
     }
-  }, [entitlement]);
+  }, [entitlement, userProfile?.email]);
+
+  useEffect(() => {
+    isBannedRef.current = isBanned;
+    bannedReasonRef.current = bannedReason;
+  }, [bannedReason, isBanned]);
 
   useEffect(() => {
     usageQuotaRef.current = usageQuota;
@@ -658,15 +699,28 @@ export function useCosmicLive() {
     };
   }, []);
 
-  // Subscribe to Firebase Authentication & sync cloud conversations, quota & Play Billing entitlements
+  // Subscribe to Firebase Authentication & sync cloud conversations, quota, status & Play Billing entitlements
   useEffect(() => {
     let cancelled = false;
+    let statusUnsubscribe: (() => void) | null = null;
+
     const unsubscribe = subscribeAuthState((user) => {
       if (cancelled) return;
+      if (statusUnsubscribe) {
+        statusUnsubscribe();
+        statusUnsubscribe = null;
+      }
+
       if (!user) {
         userUidRef.current = null;
+        isOwnerRef.current = false;
+        isBannedRef.current = false;
+        bannedReasonRef.current = null;
         saveCachedAuthProfile(null);
         setUserProfile(null);
+        setAdminUsers([]);
+        setAdminError(null);
+        setAdminOwnerEmailVerified(false);
         const free = createFreeEntitlementState();
         entitlementRef.current = free;
         isPremiumRef.current = false;
@@ -679,11 +733,20 @@ export function useCosmicLive() {
         return;
       }
 
+      const ownerUser = isOwnerAdminEmail(user.email);
+      isOwnerRef.current = ownerUser;
+      setAdminOwnerEmailVerified(Boolean(user.emailVerified));
+
       userUidRef.current = user.uid;
       const existingCached = loadCachedAuthProfile();
       const provisionalProfile: CosmicUserProfile =
         existingCached && existingCached.uid === user.uid
-          ? existingCached
+          ? {
+              ...existingCached,
+              subscriptionTier: ownerUser ? 'pro' : existingCached.subscriptionTier,
+              activePlanId: ownerUser ? 'owner_unlimited' : existingCached.activePlanId ?? null,
+              isBanned: ownerUser ? false : existingCached.isBanned ?? false,
+            }
           : {
               uid: user.uid,
               displayName:
@@ -696,8 +759,10 @@ export function useCosmicLive() {
               provider: user.providerData.some((p) => p.providerId === 'google.com')
                 ? 'google'
                 : 'email',
-              subscriptionTier: 'free',
+              subscriptionTier: ownerUser ? 'pro' : 'free',
+              activePlanId: ownerUser ? 'owner_unlimited' : null,
               ageAcknowledged15Plus: badmash15PlusAcknowledgedRef.current,
+              isBanned: false,
             };
       saveCachedAuthProfile(provisionalProfile);
       setUserProfile(provisionalProfile);
@@ -710,8 +775,41 @@ export function useCosmicLive() {
 
       const cachedEntitlement = loadStoredEntitlement(user.uid);
       entitlementRef.current = cachedEntitlement;
-      isPremiumRef.current = isEntitlementCurrentlyActive(cachedEntitlement);
+      isPremiumRef.current = isEntitlementCurrentlyActive(cachedEntitlement) || ownerUser;
       setEntitlement(cachedEntitlement);
+
+      // Live listener for admin bans, plan grants, or tamper flags
+      statusUnsubscribe = subscribeToUserProfileStatus(user.uid, (patch) => {
+        if (cancelled) return;
+        const enforcedBan = Boolean(patch.isBanned && !ownerUser);
+        setUserProfile((prev) => {
+          if (!prev || prev.uid !== user.uid) return prev;
+          const updated: CosmicUserProfile = {
+            ...prev,
+            ...patch,
+            subscriptionTier: ownerUser ? 'pro' : patch.subscriptionTier ?? prev.subscriptionTier,
+            activePlanId: ownerUser
+              ? 'owner_unlimited'
+              : patch.activePlanId !== undefined
+                ? patch.activePlanId
+                : prev.activePlanId,
+            isBanned: enforcedBan,
+          };
+          saveCachedAuthProfile(updated);
+          return updated;
+        });
+        if (enforcedBan) {
+          isBannedRef.current = true;
+          bannedReasonRef.current = patch.bannedReason ?? null;
+          setErrorMessage(
+            patch.bannedReason ||
+              'Your account has been suspended by the administrator.',
+          );
+        } else {
+          isBannedRef.current = false;
+          bannedReasonRef.current = null;
+        }
+      });
 
       void (async () => {
         try {
@@ -764,10 +862,32 @@ export function useCosmicLive() {
           if (cancelled) return;
           saveCachedAuthProfile(profile);
           setUserProfile(profile);
+          isBannedRef.current = Boolean(profile.isBanned && !ownerUser);
+          bannedReasonRef.current = profile.bannedReason ?? null;
           if (profile.ageAcknowledged15Plus && !badmash15PlusAcknowledgedRef.current) {
             badmash15PlusAcknowledgedRef.current = true;
             setBadmash15PlusAcknowledged(true);
             saveBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY, true);
+          }
+
+          // Report native security/tamper status (Lucky Patcher, GameGuardian, hooks) to cloud profile
+          const bridge = getCosmicNativeBridge();
+          if (bridge?.getSecurityStatus) {
+            void bridge
+              .getSecurityStatus()
+              .then((sec) => {
+                if (sec && !sec.secure) {
+                  const flag =
+                    [sec.reasonCode, sec.blockedPackage, sec.userMessage]
+                      .filter(Boolean)
+                      .join(': ') || 'Tamper/hack environment detected';
+                  return touchUserActivityInCloud(user.uid, { compromised: true, flag });
+                }
+                return touchUserActivityInCloud(user.uid);
+              })
+              .catch(() => {});
+          } else {
+            void touchUserActivityInCloud(user.uid).catch(() => {});
           }
 
           // Verify stored entitlement token with backend server
@@ -787,7 +907,8 @@ export function useCosmicLive() {
               }>(entRes, 'Entitlement Check');
               if (!cancelled && parsed?.entitlement) {
                 entitlementRef.current = parsed.entitlement;
-                isPremiumRef.current = isEntitlementCurrentlyActive(parsed.entitlement);
+                isPremiumRef.current =
+                  isEntitlementCurrentlyActive(parsed.entitlement) || ownerUser;
                 setEntitlement(parsed.entitlement);
                 saveStoredEntitlement(user.uid, parsed.entitlement);
               }
@@ -796,7 +917,6 @@ export function useCosmicLive() {
             }
           }
 
-          const bridge = getCosmicNativeBridge();
           if (bridge?.queryActiveSubscriptions) {
             void bridge.queryActiveSubscriptions().catch(() => {});
           }
@@ -845,6 +965,9 @@ export function useCosmicLive() {
 
     return () => {
       cancelled = true;
+      if (statusUnsubscribe) {
+        statusUnsubscribe();
+      }
       unsubscribe();
     };
   }, []);
@@ -2145,13 +2268,20 @@ export function useCosmicLive() {
   const connect = useCallback(async () => {
     if (stateRef.current === 'CONNECTING') return;
 
+    if (isBannedRef.current && !isOwnerRef.current) {
+      setErrorMessage(
+        bannedReasonRef.current || 'Your account has been suspended by the administrator.',
+      );
+      return;
+    }
+
     const voiceCheck = canUseVoiceSession(
       usageQuotaRef.current,
       modeRef.current,
       isPremiumRef.current,
     );
     if (!voiceCheck.allowed) {
-      const reason = voiceCheck.reason || 'Free voice limit reached today. Upgrade to Cosmic Pro.';
+      const reason = voiceCheck.reason || DAILY_LIMIT_REACHED_MESSAGE;
       setUpgradePromptReason(reason);
       setSubscriptionModalOpen(true);
       setErrorMessage(reason);
@@ -2324,14 +2454,20 @@ export function useCosmicLive() {
       const trimmed = text.trim();
       if (!trimmed) return;
 
+      if (isBannedRef.current && !isOwnerRef.current) {
+        setErrorMessage(
+          bannedReasonRef.current || 'Your account has been suspended by the administrator.',
+        );
+        return;
+      }
+
       const textCheck = canUseTextMessage(
         usageQuotaRef.current,
         modeRef.current,
         isPremiumRef.current,
       );
       if (!textCheck.allowed) {
-        const reason =
-          textCheck.reason || 'Free daily text limit reached. Upgrade to Cosmic Pro to continue.';
+        const reason = textCheck.reason || DAILY_LIMIT_REACHED_MESSAGE;
         setUpgradePromptReason(reason);
         setSubscriptionModalOpen(true);
         setErrorMessage(reason);
@@ -2657,6 +2793,17 @@ export function useCosmicLive() {
 
       addLog('info', 'bridge', `Rewarded Ad rule event: ${JSON.stringify(event)}`);
 
+      if (
+        (outcome === 'completed' || outcome === 'skipped') &&
+        userUidRef.current &&
+        !isOwnerRef.current
+      ) {
+        void recordAdWatchInCloud(userUidRef.current);
+        setUserProfile((prev) =>
+          prev ? { ...prev, adsWatchedCount: (prev.adsWatchedCount ?? 0) + 1 } : prev,
+        );
+      }
+
       if (trigger === 'power_on') {
         if (event.grant_power_on) {
           setPowerOnAdNotice(null);
@@ -2713,13 +2860,20 @@ export function useCosmicLive() {
   const requestPowerOnWithAd = useCallback(() => {
     if (stateRef.current === 'CONNECTING') return;
 
+    if (isBannedRef.current && !isOwnerRef.current) {
+      setErrorMessage(
+        bannedReasonRef.current || 'Your account has been suspended by the administrator.',
+      );
+      return;
+    }
+
     const voiceCheck = canUseVoiceSession(
       usageQuotaRef.current,
       modeRef.current,
       isPremiumRef.current,
     );
     if (!voiceCheck.allowed) {
-      const reason = voiceCheck.reason || 'Free voice limit reached today. Upgrade to Cosmic Pro.';
+      const reason = voiceCheck.reason || DAILY_LIMIT_REACHED_MESSAGE;
       setUpgradePromptReason(reason);
       setSubscriptionModalOpen(true);
       setErrorMessage(reason);
@@ -2968,11 +3122,25 @@ export function useCosmicLive() {
 
   const runLiveKnowledgeSearch = useCallback(
     async (query: string, category = 'general'): Promise<LiveKnowledgeSearchResult> => {
+      if (isBannedRef.current && !isOwnerRef.current) {
+        const reason =
+          bannedReasonRef.current || 'Your account has been suspended by the administrator.';
+        return {
+          ok: false,
+          query,
+          category,
+          fetchedAt: new Date().toISOString(),
+          offline: false,
+          summary: reason,
+          items: [],
+          sources: [],
+          error: reason,
+        };
+      }
+
       const liveCheck = canUseLiveKnowledge(usageQuotaRef.current, isPremiumRef.current);
       if (!liveCheck.allowed) {
-        const reason =
-          liveCheck.reason ||
-          'Daily free Live Data limit reached (5/day). Upgrade to Cosmic Pro for unlimited searches.';
+        const reason = liveCheck.reason || DAILY_LIMIT_REACHED_MESSAGE;
         setUpgradePromptReason(reason);
         setSubscriptionModalOpen(true);
         return {
@@ -3325,10 +3493,22 @@ export function useCosmicLive() {
         }
 
         entitlementRef.current = parsed.entitlement;
-        isPremiumRef.current = isEntitlementCurrentlyActive(parsed.entitlement);
+        isPremiumRef.current =
+          isEntitlementCurrentlyActive(parsed.entitlement) ||
+          isOwnerAdminEmail(firebaseAuth.currentUser?.email);
         setEntitlement(parsed.entitlement);
         if (userUidRef.current) {
           saveStoredEntitlement(userUidRef.current, parsed.entitlement);
+          void saveVerifiedSubscriptionReceiptToCloud(userUidRef.current, parsed.entitlement);
+          setUserProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  subscriptionTier: 'pro',
+                  activePlanId: parsed.entitlement?.planId ?? prev.activePlanId ?? null,
+                }
+              : prev,
+          );
         }
         setUpgradePromptReason(null);
         setBillingStatusMessage(
@@ -3555,7 +3735,7 @@ export function useCosmicLive() {
     };
   }, [dispatchRewardedAdTrigger, handleAdResolution, userProfile?.uid]);
 
-  // Track Free Normal Text active session duration (30m/day free limit)
+  // Track active Normal text duration silently and lock once daily free limit is reached
   useEffect(() => {
     if (!userProfile || isPremium || activeChannel !== 'text' || mode !== 'normal') {
       return;
@@ -3568,9 +3748,9 @@ export function useCosmicLive() {
       const nextQuota = recordQuotaDelta({ normalTextDeltaMs: 1000 });
       const check = canUseTextMessage(nextQuota, 'normal', false);
       if (!check.allowed) {
-        setUpgradePromptReason(
-          check.reason || 'Free Normal text limit reached (30 minutes today).',
-        );
+        const reason = check.reason || DAILY_LIMIT_REACHED_MESSAGE;
+        setUpgradePromptReason(reason);
+        setErrorMessage(reason);
         setSubscriptionModalOpen(true);
       }
     }, 1000);
@@ -3578,7 +3758,43 @@ export function useCosmicLive() {
     return () => window.clearInterval(timerId);
   }, [activeChannel, isChatResponding, isPremium, mode, recordQuotaDelta, userProfile]);
 
-  // Track active voice session duration + enforce 30m Normal / 15m Badmash Free limits (Unlimited for Pro)
+  // Immediately disconnect voice if account is banned
+  useEffect(() => {
+    if (isBanned) {
+      disconnect();
+    }
+  }, [disconnect, isBanned]);
+
+  // Periodic 60s activity + native tamper heartbeat so Active Users & Hack flags stay accurate in Admin Panel
+  useEffect(() => {
+    const uid = userProfile?.uid;
+    if (!uid) return;
+    const heartbeat = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const bridge = getCosmicNativeBridge();
+      if (bridge?.getSecurityStatus) {
+        void bridge
+          .getSecurityStatus()
+          .then((sec) => {
+            if (sec && !sec.secure) {
+              const flag =
+                [sec.reasonCode, sec.blockedPackage, sec.userMessage]
+                  .filter(Boolean)
+                  .join(': ') || 'Tamper/hack environment detected';
+              return touchUserActivityInCloud(uid, { compromised: true, flag });
+            }
+            return touchUserActivityInCloud(uid);
+          })
+          .catch(() => {});
+      } else {
+        void touchUserActivityInCloud(uid).catch(() => {});
+      }
+    };
+    const timerId = window.setInterval(heartbeat, 60_000);
+    return () => window.clearInterval(timerId);
+  }, [userProfile?.uid]);
+
+  // Track active voice session duration silently and lock once daily free limit is reached (Unlimited for Pro & Owner)
   useEffect(() => {
     if (cosmicState === 'IDLE' || cosmicState === 'ERROR') {
       return;
@@ -3612,9 +3828,7 @@ export function useCosmicLive() {
         const nextQuota = recordQuotaDelta(quotaDelta);
         const voiceCheck = canUseVoiceSession(nextQuota, modeRef.current, false);
         if (!voiceCheck.allowed) {
-          const reason =
-            voiceCheck.reason ||
-            'Free voice limit reached today. Upgrade to Cosmic Pro for unlimited voice sessions.';
+          const reason = voiceCheck.reason || DAILY_LIMIT_REACHED_MESSAGE;
           addLog('info', 'gemini', reason);
           setUpgradePromptReason(reason);
           setSubscriptionModalOpen(true);
@@ -3757,6 +3971,113 @@ export function useCosmicLive() {
     return { ok: result.ok, message: result.message };
   }, [disconnect]);
 
+  const refreshAdminDashboard = useCallback(async () => {
+    const current = firebaseAuth.currentUser;
+    if (current) {
+      await current.reload().catch(() => {});
+    }
+    const refreshed = firebaseAuth.currentUser ?? current;
+    setAdminOwnerEmailVerified(Boolean(refreshed?.emailVerified));
+
+    if (!isOwnerAdminEmail(refreshed?.email)) {
+      setAdminError('Owner account required.');
+      return;
+    }
+    if (!refreshed?.emailVerified) {
+      setAdminError(
+        'Owner email verification required. Verify your email or sign in with Google (rakeshben35@gmail.com).',
+      );
+      return;
+    }
+
+    setAdminLoading(true);
+    setAdminError(null);
+    try {
+      const rows = await fetchAllUsersForAdmin(resolveHttpBaseUrl(backendUrlRef.current));
+      const now = Date.now();
+      setAdminUsers(rows);
+      setAdminStats({
+        totalUsers: rows.length,
+        activeUsers: rows.filter((u) => now - u.lastActiveAtMs <= 24 * 60 * 60 * 1000).length,
+        premiumUsers: rows.filter((u) => u.subscriptionTier === 'pro' || Boolean(u.activePlanId))
+          .length,
+        totalAdsWatched: rows.reduce((sum, u) => sum + (u.adsWatchedCount || 0), 0),
+        bannedUsers: rows.filter((u) => u.isBanned).length,
+        flaggedUsers: rows.filter((u) => u.deviceTampered).length,
+      });
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Unable to load Admin Dashboard.');
+    } finally {
+      setAdminLoading(false);
+    }
+  }, []);
+
+  const toggleUserBan = useCallback(
+    async (targetUid: string, banned: boolean, reason?: string) => {
+      await setUserBanStatusInCloud(targetUid, banned, reason);
+      setAdminUsers((prev) => {
+        const next = prev.map((u) =>
+          u.uid === targetUid
+            ? {
+                ...u,
+                isBanned: banned,
+                bannedReason: banned ? reason || 'Suspended by administrator.' : null,
+              }
+            : u,
+        );
+        const now = Date.now();
+        setAdminStats({
+          totalUsers: next.length,
+          activeUsers: next.filter((u) => now - u.lastActiveAtMs <= 24 * 60 * 60 * 1000).length,
+          premiumUsers: next.filter((u) => u.subscriptionTier === 'pro' || Boolean(u.activePlanId))
+            .length,
+          totalAdsWatched: next.reduce((sum, u) => sum + (u.adsWatchedCount || 0), 0),
+          bannedUsers: next.filter((u) => u.isBanned).length,
+          flaggedUsers: next.filter((u) => u.deviceTampered).length,
+        });
+        return next;
+      });
+    },
+    [],
+  );
+
+  const updateUserPlanByAdmin = useCallback(
+    async (
+      targetUid: string,
+      tier: 'free' | 'pro',
+      planId?: SubscriptionPlanId | 'owner_unlimited' | null,
+    ) => {
+      await setUserPlanByAdminInCloud(targetUid, tier, planId);
+      setAdminUsers((prev) => {
+        const next = prev.map((u) =>
+          u.uid === targetUid
+            ? {
+                ...u,
+                subscriptionTier: tier,
+                activePlanId: tier === 'pro' ? planId ?? null : null,
+              }
+            : u,
+        );
+        const now = Date.now();
+        setAdminStats({
+          totalUsers: next.length,
+          activeUsers: next.filter((u) => now - u.lastActiveAtMs <= 24 * 60 * 60 * 1000).length,
+          premiumUsers: next.filter((u) => u.subscriptionTier === 'pro' || Boolean(u.activePlanId))
+            .length,
+          totalAdsWatched: next.reduce((sum, u) => sum + (u.adsWatchedCount || 0), 0),
+          bannedUsers: next.filter((u) => u.isBanned).length,
+          flaggedUsers: next.filter((u) => u.deviceTampered).length,
+        });
+        return next;
+      });
+    },
+    [],
+  );
+
+  const resendOwnerVerification = useCallback(async () => {
+    await sendOwnerVerificationEmail();
+  }, []);
+
   const activeAdInterval = getAdIntervalForMode(mode);
 
   return {
@@ -3799,6 +4120,15 @@ export function useCosmicLive() {
     syncingCloud,
     entitlement,
     isPremium,
+    isOwner,
+    isAdFreeUnlimited,
+    isBanned,
+    bannedReason,
+    adminUsers,
+    adminStats,
+    adminLoading,
+    adminError,
+    adminOwnerEmailVerified,
     usageQuota,
     subscriptionModalOpen,
     upgradePromptReason,
@@ -3845,6 +4175,10 @@ export function useCosmicLive() {
     dismissWhatsAppDraft,
     verifyAdminAccess,
     logoutAdmin,
+    refreshAdminDashboard,
+    toggleUserBan,
+    updateUserPlanByAdmin,
+    resendOwnerVerification,
     retryMicrophone,
     sendTextMessage,
     speakMessageAloud: (text: string, speakMode?: CosmicMode) =>

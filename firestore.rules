@@ -34,6 +34,12 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'rakeshben35@gmail.com';
+    }
+
     function isValidOptionalString(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
@@ -56,7 +62,14 @@ service cloud.firestore {
         'photoURL',
         'provider',
         'subscriptionTier',
+        'activePlanId',
         'ageAcknowledged15Plus',
+        'adsWatchedCount',
+        'lastActiveAtMs',
+        'isBanned',
+        'bannedReason',
+        'securityFlag',
+        'deviceTampered',
         'createdAt',
         'updatedAt'
       ])
@@ -67,7 +80,56 @@ service cloud.firestore {
       && isValidOptionalString(data, 'photoURL', 512)
       && data.provider in ['google', 'email', 'phone', 'unknown']
       && data.subscriptionTier in ['free', 'pro']
+      && (!('activePlanId' in data) || data.activePlanId in [
+        'cosmic_pro_weekly_49',
+        'cosmic_pro_monthly_149',
+        'cosmic_pro_quarterly_299',
+        'cosmic_pro_yearly_999',
+        'owner_unlimited'
+      ])
       && data.ageAcknowledged15Plus is bool
+      && (!('adsWatchedCount' in data) || (data.adsWatchedCount is int && data.adsWatchedCount >= 0 && data.adsWatchedCount <= 1000000))
+      && (!('lastActiveAtMs' in data) || (data.lastActiveAtMs is int && data.lastActiveAtMs >= 0))
+      && (!('isBanned' in data) || data.isBanned is bool)
+      && isValidOptionalString(data, 'bannedReason', 240)
+      && isValidOptionalString(data, 'securityFlag', 240)
+      && (!('deviceTampered' in data) || data.deviceTampered is bool)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionReceipt(data, userId, receiptId) {
+      return data.keys().hasAll([
+        'receiptId',
+        'userId',
+        'planId',
+        'entitlementToken',
+        'expiresAtMs',
+        'verifiedAtMs',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'receiptId',
+        'userId',
+        'planId',
+        'entitlementToken',
+        'expiresAtMs',
+        'verifiedAtMs',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.receiptId is string && data.receiptId == receiptId && isValidId(data.receiptId)
+      && data.userId is string && data.userId == userId && isValidId(data.userId)
+      && data.planId in [
+        'cosmic_pro_weekly_49',
+        'cosmic_pro_monthly_149',
+        'cosmic_pro_quarterly_299',
+        'cosmic_pro_yearly_999'
+      ]
+      && data.entitlementToken is string && data.entitlementToken.size() >= 20 && data.entitlementToken.size() <= 1024
+      && data.expiresAtMs is int && data.expiresAtMs > 0
+      && data.verifiedAtMs is int && data.verifiedAtMs > 0
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -214,33 +276,69 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    // Pillar 6: PII Isolation — only the authenticated owner can read/write their profile
+    // Pillar 6: PII Isolation — only the authenticated user or verified Owner Admin can read
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().subscriptionTier == 'free'
+        && !('activePlanId' in incoming())
+        && (!('isBanned' in incoming()) || incoming().isBanned == false)
+        && !('bannedReason' in incoming())
+        && (!('adsWatchedCount' in incoming()) || incoming().adsWatchedCount == 0)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(userId)
-        && isOwner(userId)
-        && isValidUserProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().provider == existing().provider
-        && incoming().subscriptionTier == existing().subscriptionTier
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName',
-          'email',
-          'phoneNumber',
-          'photoURL',
-          'ageAcknowledged15Plus',
-          'updatedAt'
-        ]);
-      allow delete: if isValidId(userId) && isOwner(userId);
+      allow update: if isValidId(userId) && (
+        (
+          isAdmin()
+          && isValidUserProfile(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().provider == existing().provider
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'isBanned',
+            'bannedReason',
+            'subscriptionTier',
+            'activePlanId',
+            'securityFlag',
+            'deviceTampered',
+            'updatedAt'
+          ])
+        ) || (
+          isOwner(userId)
+          && isValidUserProfile(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().provider == existing().provider
+          && incoming().subscriptionTier == existing().subscriptionTier
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && !('activePlanId' in incoming().diff(existing()).affectedKeys())
+          && !('isBanned' in incoming().diff(existing()).affectedKeys())
+          && !('bannedReason' in incoming().diff(existing()).affectedKeys())
+          && (!('adsWatchedCount' in incoming().diff(existing()).affectedKeys())
+            || ('adsWatchedCount' in incoming()
+              && incoming().adsWatchedCount >= existing().get('adsWatchedCount', 0)
+              && incoming().adsWatchedCount <= existing().get('adsWatchedCount', 0) + 10))
+          && (!('deviceTampered' in incoming().diff(existing()).affectedKeys())
+            || ('deviceTampered' in incoming() && incoming().deviceTampered == true))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'email',
+            'phoneNumber',
+            'photoURL',
+            'ageAcknowledged15Plus',
+            'adsWatchedCount',
+            'lastActiveAtMs',
+            'securityFlag',
+            'deviceTampered',
+            'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
       // User's Unified Conversations
       match /conversations/{conversationId} {
@@ -323,8 +421,8 @@ service cloud.firestore {
 
       // Monotonic 24-Hour Daily Usage Quotas (survives Clear Data / Uninstall; never decrements or deletes)
       match /dailyUsage/{dateKey} {
-        allow get: if isValidId(userId) && isValidId(dateKey) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(dateKey) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isAdmin() || (isOwner(userId) && existing().userId == request.auth.uid));
         allow create: if isValidId(userId)
           && isValidId(dateKey)
           && isOwner(userId)
@@ -345,6 +443,34 @@ service cloud.firestore {
           && incoming().badmashVoiceMs >= existing().badmashVoiceMs
           && incoming().liveSearchCount >= existing().liveSearchCount;
         allow delete: if false;
+      }
+
+      // Verified Google Play Subscription Receipts
+      match /subscriptionReceipts/{receiptId} {
+        allow get: if isValidId(userId) && isValidId(receiptId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isAdmin() || (isOwner(userId) && existing().userId == request.auth.uid));
+        allow create: if isValidId(userId)
+          && isValidId(receiptId)
+          && isOwner(userId)
+          && isValidSubscriptionReceipt(incoming(), userId, receiptId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(receiptId)
+          && isOwner(userId)
+          && isValidSubscriptionReceipt(incoming(), userId, receiptId)
+          && incoming().receiptId == existing().receiptId
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'planId',
+            'entitlementToken',
+            'expiresAtMs',
+            'verifiedAtMs',
+            'updatedAt'
+          ]);
+        allow delete: if isAdmin();
       }
     }
   }

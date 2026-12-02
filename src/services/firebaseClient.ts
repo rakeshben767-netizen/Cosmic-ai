@@ -10,6 +10,7 @@ import {
   indexedDBLocalPersistence,
   initializeAuth,
   onAuthStateChanged,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithCredential,
   signInWithEmailAndPassword,
@@ -23,11 +24,14 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
+  increment,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -39,10 +43,13 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AdminUserRecord,
   ConversationEntity,
   CosmicUserProfile,
   MessageEntity,
   SafetyReportRecord,
+  SubscriptionEntitlementState,
+  SubscriptionPlanId,
   UsageQuotaSnapshot,
 } from '../types/cosmic.ts';
 import {
@@ -58,6 +65,8 @@ import {
 import {
   CACHED_AUTH_PROFILE_KEY,
   getTrustedNowMs,
+  isOwnerAdminEmail,
+  isValidSubscriptionPlanId,
   mergeUsageQuotas,
   sanitizeUsageQuota,
 } from '../utils/subscriptionEntitlements.ts';
@@ -180,6 +189,23 @@ export function subscribeAuthState(
   return onAuthStateChanged(firebaseAuth, cb);
 }
 
+function parseTimestampMs(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw && typeof raw === 'object' && typeof (raw as { toMillis?: () => number }).toMillis === 'function') {
+    try {
+      return (raw as { toMillis: () => number }).toMillis();
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function normalizePlanIdField(raw: unknown): SubscriptionPlanId | 'owner_unlimited' | null {
+  if (raw === 'owner_unlimited') return 'owner_unlimited';
+  return isValidSubscriptionPlanId(raw) ? raw : null;
+}
+
 export async function ensureUserProfile(
   user: User,
   ageAcknowledged15Plus = false,
@@ -194,6 +220,8 @@ export async function ensureUserProfile(
     'Cosmic User'
   ).slice(0, 120);
   const provider = detectProvider(user);
+  const nowMs = getTrustedNowMs();
+  const verifiedOwner = Boolean(user.emailVerified && isOwnerAdminEmail(user.email));
 
   try {
     const snap = await getDoc(ref);
@@ -204,6 +232,10 @@ export async function ensureUserProfile(
         provider,
         subscriptionTier: 'free',
         ageAcknowledged15Plus,
+        adsWatchedCount: 0,
+        lastActiveAtMs: nowMs,
+        isBanned: false,
+        deviceTampered: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -212,6 +244,14 @@ export async function ensureUserProfile(
       if (user.photoURL) payload.photoURL = user.photoURL.slice(0, 512);
 
       await setDoc(ref, payload);
+      if (verifiedOwner) {
+        await updateDoc(ref, {
+          subscriptionTier: 'pro',
+          activePlanId: 'owner_unlimited',
+          isBanned: false,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
       return {
         uid: user.uid,
         displayName,
@@ -219,21 +259,34 @@ export async function ensureUserProfile(
         phoneNumber: user.phoneNumber,
         photoURL: user.photoURL,
         provider,
-        subscriptionTier: 'free',
+        subscriptionTier: verifiedOwner ? 'pro' : 'free',
+        activePlanId: verifiedOwner ? 'owner_unlimited' : null,
         ageAcknowledged15Plus,
+        adsWatchedCount: 0,
+        lastActiveAtMs: nowMs,
+        isBanned: false,
+        bannedReason: null,
+        securityFlag: null,
+        deviceTampered: false,
       };
     }
 
-    const data = snap.data() as Partial<CosmicUserProfile>;
+    const data = snap.data() as Record<string, unknown>;
     const mergedAck = Boolean(data.ageAcknowledged15Plus || ageAcknowledged15Plus);
     const patch: Record<string, unknown> = {
       displayName,
       ageAcknowledged15Plus: mergedAck,
+      lastActiveAtMs: nowMs,
       updatedAt: serverTimestamp(),
     };
     if (user.email) patch.email = user.email.slice(0, 160);
     if (user.phoneNumber) patch.phoneNumber = user.phoneNumber.slice(0, 32);
     if (user.photoURL) patch.photoURL = user.photoURL.slice(0, 512);
+    if (verifiedOwner) {
+      patch.subscriptionTier = 'pro';
+      patch.activePlanId = 'owner_unlimited';
+      patch.isBanned = false;
+    }
 
     await updateDoc(ref, patch);
 
@@ -244,11 +297,288 @@ export async function ensureUserProfile(
       phoneNumber: (data.phoneNumber as string | undefined) ?? user.phoneNumber,
       photoURL: (data.photoURL as string | undefined) ?? user.photoURL,
       provider: (data.provider as CosmicUserProfile['provider']) ?? provider,
-      subscriptionTier: data.subscriptionTier === 'pro' ? 'pro' : 'free',
+      subscriptionTier: verifiedOwner ? 'pro' : data.subscriptionTier === 'pro' ? 'pro' : 'free',
+      activePlanId: verifiedOwner ? 'owner_unlimited' : normalizePlanIdField(data.activePlanId),
       ageAcknowledged15Plus: mergedAck,
+      adsWatchedCount: typeof data.adsWatchedCount === 'number' ? data.adsWatchedCount : 0,
+      lastActiveAtMs: nowMs,
+      isBanned: verifiedOwner ? false : Boolean(data.isBanned),
+      bannedReason: typeof data.bannedReason === 'string' ? data.bannedReason : null,
+      securityFlag: typeof data.securityFlag === 'string' ? data.securityFlag : null,
+      deviceTampered: Boolean(data.deviceTampered),
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, userPath);
+  }
+}
+
+export function subscribeToUserProfileStatus(
+  uid: string,
+  onStatus: (patch: Partial<CosmicUserProfile>) => void,
+): () => void {
+  if (!uid) return () => {};
+  const userPath = `users/${uid}`;
+  return onSnapshot(
+    doc(firestoreDb, 'users', uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data() as Record<string, unknown>;
+      onStatus({
+        subscriptionTier: d.subscriptionTier === 'pro' ? 'pro' : 'free',
+        activePlanId: normalizePlanIdField(d.activePlanId),
+        adsWatchedCount: typeof d.adsWatchedCount === 'number' ? d.adsWatchedCount : 0,
+        lastActiveAtMs: typeof d.lastActiveAtMs === 'number' ? d.lastActiveAtMs : undefined,
+        isBanned: Boolean(d.isBanned),
+        bannedReason: typeof d.bannedReason === 'string' ? d.bannedReason : null,
+        securityFlag: typeof d.securityFlag === 'string' ? d.securityFlag : null,
+        deviceTampered: Boolean(d.deviceTampered),
+      });
+    },
+    (err) => {
+      console.warn(`[COSMIC:firestore] Status listener warning (${userPath}):`, err.message);
+    },
+  );
+}
+
+export async function recordAdWatchInCloud(uid: string): Promise<void> {
+  if (!uid || !firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== uid) return;
+  const userPath = `users/${uid}`;
+  try {
+    await updateDoc(doc(firestoreDb, 'users', uid), {
+      adsWatchedCount: increment(1),
+      lastActiveAtMs: getTrustedNowMs(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn(`[COSMIC:firestore] Ad watch increment warning (${userPath}):`, err);
+  }
+}
+
+export async function touchUserActivityInCloud(
+  uid: string,
+  securityStatus?: { compromised?: boolean; flag?: string | null },
+): Promise<void> {
+  if (!uid || !firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== uid) return;
+  const patch: Record<string, unknown> = {
+    lastActiveAtMs: getTrustedNowMs(),
+    updatedAt: serverTimestamp(),
+  };
+  if (securityStatus?.compromised) {
+    patch.deviceTampered = true;
+    if (securityStatus.flag) {
+      patch.securityFlag = securityStatus.flag.slice(0, 240);
+    }
+  }
+  try {
+    await updateDoc(doc(firestoreDb, 'users', uid), patch);
+  } catch {
+    // non-fatal heartbeat
+  }
+}
+
+export async function saveVerifiedSubscriptionReceiptToCloud(
+  uid: string,
+  entitlement: SubscriptionEntitlementState,
+): Promise<void> {
+  if (
+    !uid ||
+    !firebaseAuth.currentUser ||
+    firebaseAuth.currentUser.uid !== uid ||
+    !entitlement.isPremium ||
+    !entitlement.planId ||
+    !entitlement.entitlementToken
+  ) {
+    return;
+  }
+  const receiptId = safeFirestoreDocId(entitlement.planId, 'plan');
+  const receiptRef = doc(firestoreDb, 'users', uid, 'subscriptionReceipts', receiptId);
+  const expiresAtMs = Math.max(Date.now() + 60_000, Math.floor(entitlement.expiresAt ?? Date.now() + 86_400_000));
+  const verifiedAtMs = Math.max(1, Math.floor(entitlement.verifiedAt ?? Date.now()));
+  try {
+    const existingSnap = await getDoc(receiptRef);
+    if (!existingSnap.exists()) {
+      await setDoc(receiptRef, {
+        receiptId,
+        userId: uid,
+        planId: entitlement.planId,
+        entitlementToken: entitlement.entitlementToken.slice(0, 1024),
+        expiresAtMs,
+        verifiedAtMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(receiptRef, {
+        planId: entitlement.planId,
+        entitlementToken: entitlement.entitlementToken.slice(0, 1024),
+        expiresAtMs,
+        verifiedAtMs,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('[COSMIC:firestore] Could not persist subscription receipt:', err);
+  }
+}
+
+export async function sendOwnerVerificationEmail(): Promise<void> {
+  const user = firebaseAuth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  await sendEmailVerification(user);
+}
+
+export async function fetchAllUsersForAdmin(
+  backendBaseUrl = '',
+): Promise<AdminUserRecord[]> {
+  const user = firebaseAuth.currentUser;
+  if (!user || !isOwnerAdminEmail(user.email)) {
+    throw new Error('Only the verified Cosmic AI owner can view the Admin Panel.');
+  }
+  if (!user.emailVerified) {
+    throw new Error(
+      'Please verify your owner email or sign in via Continue with Google (rakeshben35@gmail.com) to unlock Admin Dashboard data.',
+    );
+  }
+
+  try {
+    const usersSnap = await getDocs(collection(firestoreDb, 'users'));
+    const rawUsers: AdminUserRecord[] = [];
+    const receiptInputs: Array<{ uid: string; entitlementToken: string }> = [];
+
+    for (const uDoc of usersSnap.docs) {
+      const d = uDoc.data() as Record<string, unknown>;
+      const uid = String(d.uid || uDoc.id);
+      const isRowOwner = isOwnerAdminEmail(typeof d.email === 'string' ? d.email : null);
+
+      let planId = normalizePlanIdField(d.activePlanId);
+      let tier: 'free' | 'pro' = d.subscriptionTier === 'pro' ? 'pro' : 'free';
+      if (isRowOwner) {
+        tier = 'pro';
+        planId = 'owner_unlimited';
+      }
+
+      rawUsers.push({
+        uid,
+        displayName: String(d.displayName || 'Cosmic User'),
+        email: typeof d.email === 'string' ? d.email : null,
+        phoneNumber: typeof d.phoneNumber === 'string' ? d.phoneNumber : null,
+        photoURL: typeof d.photoURL === 'string' ? d.photoURL : null,
+        provider:
+          d.provider === 'google' || d.provider === 'email' || d.provider === 'phone'
+            ? d.provider
+            : 'unknown',
+        subscriptionTier: tier,
+        activePlanId: planId,
+        adsWatchedCount: typeof d.adsWatchedCount === 'number' ? d.adsWatchedCount : 0,
+        lastActiveAtMs: parseTimestampMs(d.lastActiveAtMs, parseTimestampMs(d.updatedAt, 0)),
+        createdAtMs: parseTimestampMs(d.createdAt, 0),
+        isBanned: isRowOwner ? false : Boolean(d.isBanned),
+        bannedReason: typeof d.bannedReason === 'string' ? d.bannedReason : null,
+        securityFlag: typeof d.securityFlag === 'string' ? d.securityFlag : null,
+        deviceTampered: Boolean(d.deviceTampered),
+      });
+    }
+
+    // Load subscriptionReceipts per user (non-blocking) to verify paid Google Play plans cryptographically
+    await Promise.all(
+      rawUsers.map(async (u) => {
+        if (u.activePlanId === 'owner_unlimited') return;
+        try {
+          const recSnap = await getDocs(collection(firestoreDb, 'users', u.uid, 'subscriptionReceipts'));
+          const latest = recSnap.docs
+            .map((r) => r.data() as Record<string, unknown>)
+            .sort((a, b) => Number(b.verifiedAtMs || 0) - Number(a.verifiedAtMs || 0))[0];
+          if (latest && typeof latest.entitlementToken === 'string') {
+            receiptInputs.push({ uid: u.uid, entitlementToken: latest.entitlementToken });
+          }
+        } catch {
+          // ignore per-user receipt fetch errors
+        }
+      }),
+    );
+
+    if (receiptInputs.length > 0) {
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch(`${backendBaseUrl}/api/admin/verify-receipts`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ receipts: receiptInputs }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ok?: boolean;
+            verifiedByUid?: Record<string, { planId?: string; expiresAt?: number }>;
+          };
+          if (data.ok && data.verifiedByUid) {
+            for (const row of rawUsers) {
+              const verified = data.verifiedByUid[row.uid];
+              if (verified && isValidSubscriptionPlanId(verified.planId)) {
+                row.subscriptionTier = 'pro';
+                row.activePlanId = verified.planId;
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback cleanly to Firestore fields if backend verification endpoint unreachable
+      }
+    }
+
+    return rawUsers.sort((a, b) => b.lastActiveAtMs - a.lastActiveAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+export async function setUserBanStatusInCloud(
+  targetUid: string,
+  banned: boolean,
+  reason = 'Suspended by administrator for policy or tamper violation.',
+): Promise<void> {
+  const user = firebaseAuth.currentUser;
+  if (!user || !isOwnerAdminEmail(user.email) || !user.emailVerified) {
+    throw new Error('Verified owner sign-in required to ban or unban users.');
+  }
+  if (targetUid === user.uid) {
+    throw new Error('You cannot ban the owner admin account.');
+  }
+
+  const userPath = `users/${targetUid}`;
+  try {
+    const cleanReason = reason.trim().slice(0, 240) || 'Banned by administrator.';
+    await updateDoc(doc(firestoreDb, 'users', targetUid), {
+      isBanned: banned,
+      bannedReason: banned ? cleanReason : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, userPath);
+  }
+}
+
+export async function setUserPlanByAdminInCloud(
+  targetUid: string,
+  tier: 'free' | 'pro',
+  planId?: SubscriptionPlanId | 'owner_unlimited' | null,
+): Promise<void> {
+  const user = firebaseAuth.currentUser;
+  if (!user || !isOwnerAdminEmail(user.email) || !user.emailVerified) {
+    throw new Error('Verified owner sign-in required to change plans.');
+  }
+
+  const userPath = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(firestoreDb, 'users', targetUid), {
+      subscriptionTier: tier,
+      activePlanId: tier === 'pro' && planId ? planId : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, userPath);
   }
 }
 

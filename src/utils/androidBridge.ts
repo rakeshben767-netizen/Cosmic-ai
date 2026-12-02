@@ -18,6 +18,13 @@ export interface NativeActionResponse {
   fallbackToWebPopup?: boolean;
 }
 
+export interface NativeSecurityStatus {
+  secure: boolean;
+  reasonCode: string | null;
+  userMessage: string | null;
+  blockedPackage: string | null;
+}
+
 export interface CosmicNativeBridge {
   openWhatsApp(): Promise<NativeActionResponse>;
   openApp(appName: string): Promise<NativeActionResponse>;
@@ -35,6 +42,7 @@ export interface CosmicNativeBridge {
   copyToClipboard?: (text: string) => Promise<NativeActionResponse>;
   signInWithGoogleNative?: (webClientId: string) => Promise<NativeActionResponse>;
   notifyAuthComplete?: () => Promise<NativeActionResponse>;
+  getSecurityStatus?: () => Promise<NativeSecurityStatus | null>;
 }
 
 interface RawAndroidWebViewBridge {
@@ -54,6 +62,7 @@ interface RawAndroidWebViewBridge {
   copyToClipboard?: (text: string) => string;
   signInWithGoogleNative?: (webClientId: string) => string;
   notifyAuthComplete?: () => string;
+  getSecurityStatus?: () => string;
 }
 
 interface RawCapacitorWindow {
@@ -214,6 +223,15 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
               webViewBridge.notifyAuthComplete!(),
               'notifyAuthComplete',
             );
+          }
+        : undefined,
+      getSecurityStatus: webViewBridge.getSecurityStatus
+        ? async () => {
+            try {
+              return JSON.parse(webViewBridge.getSecurityStatus!()) as NativeSecurityStatus;
+            } catch {
+              return null;
+            }
           }
         : undefined,
     };

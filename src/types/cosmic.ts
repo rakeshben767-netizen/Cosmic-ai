@@ -65,6 +65,40 @@ export interface CosmicUserProfile {
   provider: 'google' | 'email' | 'phone' | 'unknown';
   subscriptionTier: 'free' | 'pro';
   ageAcknowledged15Plus: boolean;
+  activePlanId?: SubscriptionPlanId | 'owner_unlimited' | null;
+  adsWatchedCount?: number;
+  lastActiveAtMs?: number;
+  isBanned?: boolean;
+  bannedReason?: string | null;
+  securityFlag?: string | null;
+  deviceTampered?: boolean;
+}
+
+export interface AdminUserRecord {
+  uid: string;
+  displayName: string;
+  email: string | null;
+  phoneNumber: string | null;
+  photoURL: string | null;
+  provider: 'google' | 'email' | 'phone' | 'unknown';
+  subscriptionTier: 'free' | 'pro';
+  activePlanId: SubscriptionPlanId | 'owner_unlimited' | null;
+  adsWatchedCount: number;
+  lastActiveAtMs: number;
+  createdAtMs: number;
+  isBanned: boolean;
+  bannedReason: string | null;
+  securityFlag: string | null;
+  deviceTampered: boolean;
+}
+
+export interface AdminDashboardStats {
+  totalUsers: number;
+  activeUsers: number;
+  premiumUsers: number;
+  bannedUsers: number;
+  flaggedUsers: number;
+  totalAdsWatched: number;
 }
 
 export type SafeActionName =

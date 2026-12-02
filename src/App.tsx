@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
+  Ban,
   Check,
   Crown,
   Flame,
   Loader2,
   LogIn,
+  LogOut,
   MessageSquare,
   Mic,
   MicOff,
@@ -24,6 +26,7 @@ import { AuthGateScreen } from './components/AuthGateScreen.tsx';
 import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
 import { ChatThread } from './components/ChatThread.tsx';
 import { HistoryModal } from './components/HistoryModal.tsx';
+import { OwnerAdminModal } from './components/OwnerAdminModal.tsx';
 import { PermissionDisclosureModal } from './components/PermissionDisclosureModal.tsx';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal.tsx';
 import { ReportResponseModal } from './components/ReportResponseModal.tsx';
@@ -34,10 +37,7 @@ import { useCosmicLive } from './hooks/useCosmicLive.ts';
 import type { TranscriptEntry } from './types/cosmic.ts';
 import { classifyLatency } from './utils/latency.ts';
 import { detectResponseMood, MOOD_VISUAL_PROFILES } from './utils/responseMood.ts';
-import {
-  canUseVoiceSession,
-  getSubscriptionPlanById,
-} from './utils/subscriptionEntitlements.ts';
+import { getSubscriptionPlanById } from './utils/subscriptionEntitlements.ts';
 
 interface SpeechRecognitionAlternativeLike {
   transcript?: string;
@@ -103,7 +103,15 @@ export default function App() {
     syncingCloud,
     entitlement,
     isPremium,
-    usageQuota,
+    isOwner,
+    isAdFreeUnlimited,
+    isBanned,
+    bannedReason,
+    adminUsers,
+    adminStats,
+    adminLoading,
+    adminError,
+    adminOwnerEmailVerified,
     subscriptionModalOpen,
     upgradePromptReason,
     billingBusy,
@@ -140,6 +148,10 @@ export default function App() {
     dismissWhatsAppDraft,
     verifyAdminAccess,
     logoutAdmin,
+    refreshAdminDashboard,
+    toggleUserBan,
+    updateUserPlanByAdmin,
+    resendOwnerVerification,
     retryMicrophone,
     sendTextMessage,
     speakMessageAloud,
@@ -161,6 +173,7 @@ export default function App() {
   const [resetViewSignal, setResetViewSignal] = useState(0);
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [ownerAdminModalOpen, setOwnerAdminModalOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<TranscriptEntry | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [adminDrawerRequested, setAdminDrawerRequested] = useState(false);
@@ -342,14 +355,12 @@ export default function App() {
   };
 
   const latencyStatus = classifyLatency(diagnostics.backendLatencyMs, isLive);
-  const voiceQuotaStatus = canUseVoiceSession(usageQuota, mode, isPremium);
-  const voiceRemainingMin = Math.ceil(voiceQuotaStatus.remainingMs / 60_000);
-  const voiceLimitMin = Math.round(voiceQuotaStatus.limitMs / 60_000);
-  const voiceRemainingLabel = isPremium
-    ? 'Pro Unlimited'
-    : `${voiceRemainingMin}m/${voiceLimitMin}m`;
-  const activePlanTitle =
-    isPremium && entitlement.planId ? getSubscriptionPlanById(entitlement.planId).title : null;
+  const voiceRemainingLabel = isAdFreeUnlimited ? 'PRO' : 'Go Pro';
+  const activePlanTitle = isOwner
+    ? 'Owner Unlimited (No Ads)'
+    : isPremium && entitlement.planId
+      ? getSubscriptionPlanById(entitlement.planId).title
+      : null;
 
   // Mandatory Auth Gate before accessing Cosmic AI (never flash Sign-Up form while authLoading is true)
   if (!userProfile) {
@@ -363,6 +374,56 @@ export default function App() {
           onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
           onClearAllData={deleteAccountAndData}
         />
+        <PrivacyPolicyModal
+          open={privacyModalOpen}
+          onClose={() => setPrivacyModalOpen(false)}
+          onOpenDeleteAccount={() => setPrivacyModalOpen(false)}
+        />
+      </>
+    );
+  }
+
+  // Live Banned Account Lockout Screen
+  if (isBanned && !isOwner) {
+    return (
+      <>
+        <div
+          data-testid="banned-account-screen"
+          className="flex h-[100dvh] w-screen flex-col items-center justify-center bg-[#060913] px-5 text-center text-slate-100"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-red-500/40 bg-[#120b14] p-6 shadow-2xl">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-red-500/40 bg-red-500/15 text-red-400">
+              <Ban className="h-6 w-6" />
+            </div>
+            <h1 className="font-display text-lg font-bold tracking-wide text-white uppercase">
+              Account Suspended
+            </h1>
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              {bannedReason ||
+                'Your account access has been suspended by the administrator for violating app security or usage terms.'}
+            </p>
+            <p className="mt-2 font-mono text-[11px] text-slate-500">
+              ID: {userProfile.email || userProfile.phoneNumber || userProfile.uid}
+            </p>
+            <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                onClick={() => setPrivacyModalOpen(true)}
+                className="min-h-[42px] flex-1 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-200 hover:bg-white/10"
+              >
+                Privacy &amp; Terms
+              </button>
+              <button
+                type="button"
+                onClick={() => void signOutAccount()}
+                className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-bold text-white hover:bg-red-500"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
         <PrivacyPolicyModal
           open={privacyModalOpen}
           onClose={() => setPrivacyModalOpen(false)}
@@ -545,6 +606,23 @@ export default function App() {
                   <span className={latencyStatus.textClass}>{latencyStatus.label}</span>
                 </div>
 
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setOwnerAdminModalOpen(true);
+                    }}
+                    data-testid="owner-admin-header-button"
+                    aria-label="Owner Admin Panel"
+                    title="Owner Admin Panel"
+                    className="flex h-[30px] shrink-0 items-center justify-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 text-[11px] font-bold text-emerald-200 transition-colors hover:bg-emerald-500/30 sm:h-10 sm:px-3"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
+                    <span className="hidden sm:inline">Admin</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -552,16 +630,16 @@ export default function App() {
                     openSubscriptionModal();
                   }}
                   data-testid="header-pro-button"
-                  aria-label={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
-                  title={isPremium ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
+                  aria-label={isAdFreeUnlimited ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
+                  title={isAdFreeUnlimited ? 'Cosmic Pro Active' : 'Upgrade to Cosmic Pro'}
                   className={`flex h-[30px] w-[30px] shrink-0 items-center justify-center gap-1 rounded-full border text-[11px] font-bold transition-colors sm:h-10 sm:w-auto sm:px-2.5 ${
-                    isPremium
+                    isAdFreeUnlimited
                       ? 'border-amber-400/55 bg-amber-500/20 text-amber-200'
                       : 'border-amber-400/40 bg-amber-500/12 text-amber-200 hover:bg-amber-500/25'
                   }`}
                 >
                   <Crown className="h-3.5 w-3.5 text-amber-300" />
-                  <span className="hidden sm:inline">{isPremium ? 'PRO' : 'Go Pro'}</span>
+                  <span className="hidden sm:inline">{isAdFreeUnlimited ? 'PRO' : 'Go Pro'}</span>
                 </button>
 
                 <button
@@ -673,6 +751,24 @@ export default function App() {
                       <span>Cosmic Ball Voice Mode</span>
                     </button>
 
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setOwnerAdminModalOpen(true);
+                        }}
+                        data-testid="menu-owner-admin-button"
+                        className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/15"
+                      >
+                        <span className="flex items-center gap-2">
+                          <ShieldCheck className="h-4 w-4 text-emerald-300" />
+                          <span>Owner Admin Panel</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-emerald-300">OWNER</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
@@ -684,10 +780,10 @@ export default function App() {
                     >
                       <span className="flex items-center gap-2">
                         <Crown className="h-4 w-4 text-amber-300" />
-                        <span>{isPremium ? 'Cosmic Pro & Modes' : 'Upgrade to Cosmic Pro'}</span>
+                        <span>{isAdFreeUnlimited ? 'Cosmic Pro & Modes' : 'Upgrade to Cosmic Pro'}</span>
                       </span>
                       <span className="font-mono text-[10px] text-amber-300">
-                        {isPremium ? 'PRO' : '₹49+'}
+                        {isAdFreeUnlimited ? 'PRO' : '₹49+'}
                       </span>
                     </button>
 
@@ -835,7 +931,7 @@ export default function App() {
                 </div>
               )}
 
-              {!isPremium && (
+              {!isAdFreeUnlimited && (
                 <div className="flex items-center justify-end px-2 text-[11px] text-slate-400">
                   <button
                     type="button"
@@ -1058,6 +1154,27 @@ export default function App() {
           onUpdateBackendUrl={updateBackendUrl}
           onClearRecentSessions={clearRecentSessions}
           onReloadRewardedAd={reloadRewardedAd}
+        />
+      )}
+
+      {/* Owner-Only Business & Security Admin Panel (rakeshben35@gmail.com exclusively) */}
+      {isOwner && ownerAdminModalOpen && (
+        <OwnerAdminModal
+          open={ownerAdminModalOpen}
+          ownerEmail={userProfile.email}
+          ownerEmailVerified={adminOwnerEmailVerified}
+          stats={adminStats}
+          users={adminUsers}
+          loading={adminLoading}
+          error={adminError}
+          onClose={() => setOwnerAdminModalOpen(false)}
+          onLaunchUnlimitedApp={() => {
+            setOwnerAdminModalOpen(false);
+          }}
+          onRefresh={refreshAdminDashboard}
+          onToggleBan={toggleUserBan}
+          onUpdatePlan={updateUserPlanByAdmin}
+          onSendVerificationEmail={resendOwnerVerification}
         />
       )}
     </div>

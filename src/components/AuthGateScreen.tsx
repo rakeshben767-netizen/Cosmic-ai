@@ -10,6 +10,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { CosmicEmblemImage } from './CosmicEmblemImage.tsx';
 
 interface AuthGateScreenProps {
   authLoading: boolean;
@@ -96,8 +97,7 @@ export function AuthGateScreen({
         data-testid="auth-gate-loading"
         className="flex h-[100dvh] w-screen flex-col items-center justify-center bg-[#060913] px-4 text-slate-100"
       >
-        <img
-          src="/assets/aistudio/IMG_20261129_155457_c3c357ce.png"
+        <CosmicEmblemImage
           alt="Cosmic AI"
           className="mb-4 h-20 w-20 rounded-full object-cover shadow-[0_0_32px_rgba(56,189,248,0.35)]"
         />
@@ -168,8 +168,7 @@ export function AuthGateScreen({
         {/* Left Identity Column */}
         <section className="flex flex-col items-center text-center lg:col-span-6 lg:items-start lg:text-left">
           <div className="mb-2 flex items-center gap-3 sm:mb-4 sm:gap-3.5">
-            <img
-              src="/assets/aistudio/IMG_20261129_155457_c3c357ce.png"
+            <CosmicEmblemImage
               alt="Cosmic AI Neural Brain"
               className="h-12 w-12 rounded-full border border-sky-400/40 object-cover shadow-[0_0_28px_rgba(56,189,248,0.3)] sm:h-20 sm:w-20"
             />

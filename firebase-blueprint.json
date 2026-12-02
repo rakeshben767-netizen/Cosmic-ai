@@ -34,7 +34,37 @@
           "type": "string",
           "enum": ["free", "pro"]
         },
+        "activePlanId": {
+          "type": "string",
+          "enum": [
+            "cosmic_pro_weekly_49",
+            "cosmic_pro_monthly_149",
+            "cosmic_pro_quarterly_299",
+            "cosmic_pro_yearly_999",
+            "owner_unlimited"
+          ]
+        },
         "ageAcknowledged15Plus": {
+          "type": "boolean"
+        },
+        "adsWatchedCount": {
+          "type": "integer"
+        },
+        "lastActiveAtMs": {
+          "type": "integer"
+        },
+        "isBanned": {
+          "type": "boolean"
+        },
+        "bannedReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "securityFlag": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "deviceTampered": {
           "type": "boolean"
         },
         "createdAt": {
@@ -271,12 +301,64 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SubscriptionReceipt": {
+      "title": "SubscriptionReceipt",
+      "description": "Server-signed Google Play subscription receipt for verified plan auditing in the Owner Admin Panel.",
+      "type": "object",
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "planId": {
+          "type": "string",
+          "enum": [
+            "cosmic_pro_weekly_49",
+            "cosmic_pro_monthly_149",
+            "cosmic_pro_quarterly_299",
+            "cosmic_pro_yearly_999"
+          ]
+        },
+        "entitlementToken": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "verifiedAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "receiptId",
+        "userId",
+        "planId",
+        "entitlementToken",
+        "expiresAtMs",
+        "verifiedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user account profile, 15+ disclaimer acknowledgment, and plan state."
+      "description": "Private user account profile, 15+ disclaimer acknowledgment, plan state, ads count, and moderation flags."
     },
     "/users/{userId}/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/ConversationRecord" },
@@ -293,6 +375,10 @@
     "/users/{userId}/dailyUsage/{dateKey}": {
       "schema": { "$ref": "#/entities/DailyUsageQuota" },
       "description": "Persistent 24-hour monotonic usage quota counters for the authenticated account."
+    },
+    "/users/{userId}/subscriptionReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/SubscriptionReceipt" },
+      "description": "Signed Google Play subscription verification tokens per user."
     }
   }
 }

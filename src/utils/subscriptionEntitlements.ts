@@ -17,6 +17,14 @@ export const USAGE_QUOTA_STORAGE_PREFIX = 'cosmic_daily_usage_quota_v1_';
 export const ENTITLEMENT_STORAGE_PREFIX = 'cosmic_verified_entitlement_v1_';
 export const CACHED_AUTH_PROFILE_KEY = 'cosmic_cached_auth_profile_v1';
 
+export const OWNER_ADMIN_EMAIL = 'rakeshben35@gmail.com';
+export const DAILY_LIMIT_REACHED_MESSAGE =
+  'Your limit is over. Upgrade to Cosmic Pro to remove ads and get unlimited access.';
+
+export function isOwnerAdminEmail(email: string | null | undefined): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+}
+
 let trustedClockOffsetMs = 0;
 
 export function setTrustedClockOffset(serverNowMs: number, clientNowMs = Date.now()): void {
@@ -91,11 +99,11 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlanSpec[] = [
 export const SUBSCRIPTION_PERKS: Array<{ title: string; detail: string }> = [
   {
     title: '100% Ad-Free & Instant Power On',
-    detail: 'All app-open, Power On, and periodic 3m/4m Unity Ads removed — Cosmic starts in 1 second.',
+    detail: 'All app-open, Power On, and periodic ads removed — Cosmic starts in 1 second.',
   },
   {
     title: 'Unlimited Voice & Text Sessions',
-    detail: 'Removes the 30-min Normal and 15-min / 15-msg Badmash free limits for non-stop chat.',
+    detail: 'Removes daily Normal and Badmash free limits for non-stop unlimited chat and voice.',
   },
   {
     title: 'Priority Fast & Smart Engine',
@@ -374,13 +382,13 @@ export function canUseTextMessage(
     if (remaining <= 0) {
       return {
         allowed: false,
-        reason: `Free Badmash text limit reached (${FREE_BADMASH_TEXT_LIMIT_COUNT}/${FREE_BADMASH_TEXT_LIMIT_COUNT} messages today). Upgrade to Cosmic Pro for unlimited Badmash chat.`,
-        remainingLabel: `0/${FREE_BADMASH_TEXT_LIMIT_COUNT} msgs`,
+        reason: DAILY_LIMIT_REACHED_MESSAGE,
+        remainingLabel: 'Limit over',
       };
     }
     return {
       allowed: true,
-      remainingLabel: `${remaining}/${FREE_BADMASH_TEXT_LIMIT_COUNT} msgs`,
+      remainingLabel: 'Active',
     };
   }
 
@@ -388,14 +396,13 @@ export function canUseTextMessage(
   if (remainingMs <= 0) {
     return {
       allowed: false,
-      reason: 'Free Normal text limit reached (30 minutes today). Upgrade to Cosmic Pro for unlimited text chat.',
-      remainingLabel: '00:00 left',
+      reason: DAILY_LIMIT_REACHED_MESSAGE,
+      remainingLabel: 'Limit over',
     };
   }
-  const mins = Math.ceil(remainingMs / 60_000);
   return {
     allowed: true,
-    remainingLabel: `${mins}m / 30m left`,
+    remainingLabel: 'Active',
   };
 }
 
@@ -422,10 +429,9 @@ export function canUseVoiceSession(
   const remainingMs = Math.max(0, limitMs - usedMs);
 
   if (remainingMs <= 0) {
-    const minsLabel = mode === 'badmash' ? '15 minutes' : '30 minutes';
     return {
       allowed: false,
-      reason: `Free ${mode === 'badmash' ? 'Badmash' : 'Normal'} voice limit reached (${minsLabel} today). Upgrade to Cosmic Pro for unlimited voice sessions.`,
+      reason: DAILY_LIMIT_REACHED_MESSAGE,
       remainingMs: 0,
       limitMs,
     };
@@ -454,7 +460,7 @@ export function canUseLiveKnowledge(
     return {
       allowed: false,
       remainingCount: 0,
-      reason: `Daily free Live Data limit reached (${FREE_LIVE_DATA_DAILY_LIMIT}/day). Upgrade to Cosmic Pro for unlimited live Gold, IPL, Weather & News queries.`,
+      reason: DAILY_LIMIT_REACHED_MESSAGE,
     };
   }
   return { allowed: true, remainingCount: remaining };

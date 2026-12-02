@@ -6,15 +6,18 @@ import {
   canUseTextMessage,
   canUseVoiceSession,
   createDefaultUsageQuota,
+  DAILY_LIMIT_REACHED_MESSAGE,
   FREE_BADMASH_TEXT_LIMIT_COUNT,
   FREE_BADMASH_VOICE_LIMIT_MS,
   FREE_LIVE_DATA_DAILY_LIMIT,
   FREE_NORMAL_TEXT_LIMIT_MS,
   FREE_NORMAL_VOICE_LIMIT_MS,
   getTrustedNowMs,
+  isOwnerAdminEmail,
   loadCachedAuthProfile,
   loadStoredEntitlement,
   mergeUsageQuotas,
+  OWNER_ADMIN_EMAIL,
   saveCachedAuthProfile,
   saveStoredEntitlement,
   setTrustedClockOffset,
@@ -33,7 +36,7 @@ function createMemStorage(): StorageLike {
 }
 
 describe('subscriptionEntitlements plans, free quotas & Pro unlock', () => {
-  it('defines the 4 requested pricing tiers and 6 Play-compliant Pro perks', () => {
+  it('defines the 4 requested pricing tiers and 6 Play-compliant Pro perks without exposing numeric limits', () => {
     assert.equal(SUBSCRIPTION_PLANS.length, 4);
     assert.deepEqual(
       SUBSCRIPTION_PLANS.map((p) => p.priceInr),
@@ -43,32 +46,52 @@ describe('subscriptionEntitlements plans, free quotas & Pro unlock', () => {
 
     const allCopy = JSON.stringify({ SUBSCRIPTION_PLANS, SUBSCRIPTION_PERKS });
     assert.equal(/18\+|dark comedy|double-meaning/i.test(allCopy), false);
+    assert.equal(/30-min|15-min|15-msg|5\/day/i.test(allCopy), false);
+    assert.equal(isOwnerAdminEmail(OWNER_ADMIN_EMAIL.toUpperCase()), true);
+    assert.equal(isOwnerAdminEmail('someone@example.com'), false);
   });
 
-  it('enforces 15 Badmash text msgs, 30m Normal text, 15m Badmash voice, 30m Normal voice, and 5 Live queries for free users', () => {
+  it('silently enforces daily free limits without revealing 15m/30m numbers and returns unified upgrade message', () => {
     const now = new Date('2026-11-29T10:00:00Z').getTime();
     let quota = createDefaultUsageQuota(now);
 
-    assert.equal(canUseTextMessage(quota, 'badmash', false).allowed, true);
+    const badmashActive = canUseTextMessage(quota, 'badmash', false);
+    assert.equal(badmashActive.allowed, true);
+    assert.equal(/15|30/.test(badmashActive.remainingLabel), false);
+
     quota = addQuotaUsage(quota, { badmashTextDelta: FREE_BADMASH_TEXT_LIMIT_COUNT }, now);
-    assert.equal(canUseTextMessage(quota, 'badmash', false).allowed, false);
+    const badmashBlocked = canUseTextMessage(quota, 'badmash', false);
+    assert.equal(badmashBlocked.allowed, false);
+    assert.equal(badmashBlocked.reason, DAILY_LIMIT_REACHED_MESSAGE);
+    assert.equal(/15|30/.test(badmashBlocked.reason ?? ''), false);
     assert.equal(canUseTextMessage(quota, 'badmash', true).allowed, true);
 
-    assert.equal(canUseTextMessage(quota, 'normal', false).allowed, true);
+    const normalActive = canUseTextMessage(quota, 'normal', false);
+    assert.equal(normalActive.allowed, true);
+    assert.equal(/15|30/.test(normalActive.remainingLabel), false);
+
     quota = addQuotaUsage(quota, { normalTextDeltaMs: FREE_NORMAL_TEXT_LIMIT_MS }, now);
-    assert.equal(canUseTextMessage(quota, 'normal', false).allowed, false);
+    const normalBlocked = canUseTextMessage(quota, 'normal', false);
+    assert.equal(normalBlocked.allowed, false);
+    assert.equal(normalBlocked.reason, DAILY_LIMIT_REACHED_MESSAGE);
     assert.equal(canUseTextMessage(quota, 'normal', true).allowed, true);
 
     quota = addQuotaUsage(quota, { badmashVoiceDeltaMs: FREE_BADMASH_VOICE_LIMIT_MS }, now);
-    assert.equal(canUseVoiceSession(quota, 'badmash', false).allowed, false);
+    const badmashVoiceBlocked = canUseVoiceSession(quota, 'badmash', false);
+    assert.equal(badmashVoiceBlocked.allowed, false);
+    assert.equal(badmashVoiceBlocked.reason, DAILY_LIMIT_REACHED_MESSAGE);
     assert.equal(canUseVoiceSession(quota, 'badmash', true).allowed, true);
 
     quota = addQuotaUsage(quota, { normalVoiceDeltaMs: FREE_NORMAL_VOICE_LIMIT_MS }, now);
-    assert.equal(canUseVoiceSession(quota, 'normal', false).allowed, false);
+    const normalVoiceBlocked = canUseVoiceSession(quota, 'normal', false);
+    assert.equal(normalVoiceBlocked.allowed, false);
+    assert.equal(normalVoiceBlocked.reason, DAILY_LIMIT_REACHED_MESSAGE);
     assert.equal(canUseVoiceSession(quota, 'normal', true).allowed, true);
 
     quota = addQuotaUsage(quota, { liveSearchDelta: FREE_LIVE_DATA_DAILY_LIMIT }, now);
-    assert.equal(canUseLiveKnowledge(quota, false).allowed, false);
+    const liveBlocked = canUseLiveKnowledge(quota, false);
+    assert.equal(liveBlocked.allowed, false);
+    assert.equal(liveBlocked.reason, DAILY_LIMIT_REACHED_MESSAGE);
     assert.equal(canUseLiveKnowledge(quota, true).allowed, true);
   });
 

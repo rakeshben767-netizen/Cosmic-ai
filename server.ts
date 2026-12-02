@@ -53,7 +53,10 @@ import {
   verifyEntitlementToken,
   verifyGooglePlaySubscriptionPurchase,
 } from './src/utils/playBillingVerifier.ts';
-import { createFreeEntitlementState } from './src/utils/subscriptionEntitlements.ts';
+import {
+  createFreeEntitlementState,
+  isOwnerAdminEmail,
+} from './src/utils/subscriptionEntitlements.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -383,7 +386,13 @@ async function startServer() {
 
   const resolveRequestIdentity = async (
     req: express.Request,
-  ): Promise<{ uid: string | null; key: string; ip: string }> => {
+  ): Promise<{
+    uid: string | null;
+    email: string | null;
+    emailVerified: boolean;
+    key: string;
+    ip: string;
+  }> => {
     const ip = getClientIp(req);
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -391,13 +400,19 @@ async function startServer() {
       try {
         const decoded = await getAdminAuth().verifyIdToken(bearer);
         if (decoded?.uid) {
-          return { uid: decoded.uid, key: `uid:${decoded.uid}`, ip };
+          return {
+            uid: decoded.uid,
+            email: typeof decoded.email === 'string' ? decoded.email : null,
+            emailVerified: Boolean(decoded.email_verified),
+            key: `uid:${decoded.uid}`,
+            ip,
+          };
         }
       } catch {
         // Invalid/expired token falls back cleanly to IP-level rate limit
       }
     }
-    return { uid: null, key: `ip:${ip}`, ip };
+    return { uid: null, email: null, emailVerified: false, key: `ip:${ip}`, ip };
   };
 
   const resolveVerifiedEntitlement = (req: express.Request, uid: string | null) => {
@@ -596,9 +611,10 @@ async function startServer() {
 
     const identity = await resolveRequestIdentity(req);
     const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
+    const isOwnerAdmin = Boolean(identity.emailVerified && isOwnerAdminEmail(identity.email));
     const chatLimit = apiRateLimiter.checkAndConsume(`chat:${identity.key}`, {
       windowMs: 60_000,
-      maxRequests: verifiedPro ? 80 : identity.uid ? 30 : 18,
+      maxRequests: verifiedPro || isOwnerAdmin ? 120 : identity.uid ? 30 : 18,
     });
     if (!chatLimit.allowed) {
       res.setHeader('Retry-After', String(chatLimit.retryAfterSec));
@@ -1025,6 +1041,59 @@ async function startServer() {
       authorized: true,
       featuresEnabledInBackground: true,
     });
+  });
+
+  app.options('/api/admin/verify-receipts', (req, res) => {
+    const allowedOrigin = resolveAdminCorsOrigin(req);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+    } else {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.status(204).end();
+  });
+
+  app.post('/api/admin/verify-receipts', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    if (!identity.uid || !identity.emailVerified || !isOwnerAdminEmail(identity.email)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Verified owner account required to inspect receipts.',
+      });
+      return;
+    }
+
+    const rawReceipts = Array.isArray(req.body?.receipts) ? req.body.receipts : [];
+    const verifiedByUid: Record<
+      string,
+      { planId: string; expiresAt: number; verifiedAt: number }
+    > = {};
+
+    for (const item of rawReceipts.slice(0, 250)) {
+      if (!item || typeof item !== 'object') continue;
+      const uid = typeof (item as { uid?: unknown }).uid === 'string' ? (item as { uid: string }).uid.trim() : '';
+      const token =
+        typeof (item as { entitlementToken?: unknown }).entitlementToken === 'string'
+          ? (item as { entitlementToken: string }).entitlementToken.trim()
+          : '';
+      if (!uid || !token) continue;
+      const decoded = verifyEntitlementToken(token, uid);
+      if (decoded) {
+        verifiedByUid[uid] = {
+          planId: decoded.planId,
+          expiresAt: decoded.expiresAt,
+          verifiedAt: decoded.verifiedAt,
+        };
+      }
+    }
+
+    res.json({ ok: true, verifiedByUid });
   });
 
   app.post('/api/safety/report', async (req, res) => {
