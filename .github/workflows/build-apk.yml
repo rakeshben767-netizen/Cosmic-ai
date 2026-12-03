@@ -146,15 +146,18 @@ jobs:
           TAG_NAME="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           RELEASE_TITLE="COSMIC AI User & Admin APKs #${GITHUB_RUN_NUMBER}"
 
+          RELEASE_NOTES=$(printf '%s\n' \
+            'Automatically built separate User & Owner Admin Android APKs:' \
+            '' \
+            '- **User App (`app-debug.apk`)**: COSMIC AI (`com.cosmicai.app`) — consumer app with no Admin UI.' \
+            '- **Owner Admin App (`cosmic-admin-debug.apk`)**: COSMIC Admin (`com.cosmicai.admin`) — ads-free unlimited Both AI + live user/hacker report (locked to owner).' \
+            "- Run: ${GITHUB_RUN_NUMBER} (${GITHUB_RUN_ATTEMPT}) | Commit: ${GITHUB_SHA}")
+
           gh release create "$TAG_NAME" "$USER_FILE" "$ADMIN_FILE" \
             --title "$RELEASE_TITLE" \
             --target "$GITHUB_SHA" \
             --latest \
-            --notes "Automatically built separate User & Owner Admin Android APKs:
-
-          - **User App (`app-debug.apk`)**: COSMIC AI (`com.cosmicai.app`) — consumer app with no Admin UI.
-          - **Owner Admin App (`cosmic-admin-debug.apk`)**: COSMIC Admin (`com.cosmicai.admin`) — ads-free unlimited Both AI + live user/hacker report (locked to owner).
-          - Run: ${GITHUB_RUN_NUMBER} (${GITHUB_RUN_ATTEMPT}) | Commit: ${GITHUB_SHA}"
+            --notes "$RELEASE_NOTES"
 
           ASSET_COUNT=$(gh release view "$TAG_NAME" --json assets --jq '[.assets[] | select(.name == "app-debug.apk" or .name == "cosmic-admin-debug.apk")] | length')
           if [ "$ASSET_COUNT" -lt 2 ]; then
@@ -176,15 +179,21 @@ jobs:
             gh release view "$TAG_NAME" --json tagName,name,url,assets --template 'Tag: {{.tagName}}{{"\n"}}Title: {{.name}}{{"\n"}}URL: {{.url}}{{"\n"}}Assets: {{range .assets}}{{.name}} ({{.size}} bytes){{"\n"}}{{end}}'
             {
               echo "### DIRECT APK DOWNLOADS"
-              echo "- **User App (`app-debug.apk`)**: $USER_DIRECT"
-              echo "- **Owner Admin App (`cosmic-admin-debug.apk`)**: $ADMIN_DIRECT"
+              echo "- **User App (\`app-debug.apk\`)**: $USER_DIRECT"
+              echo "- **Owner Admin App (\`cosmic-admin-debug.apk\`)**: $ADMIN_DIRECT"
               echo "- **Releases page**: https://github.com/${GITHUB_REPOSITORY}/releases"
               echo "- **Release tag**: \`$TAG_NAME\`"
             } >> "$GITHUB_STEP_SUMMARY"
-          else
+          elif [ "${{ steps.verify_apk.outcome }}" = "success" ]; then
             echo "::warning::GitHub Release publishing failed for tag $TAG_NAME."
             {
               echo "### GitHub Release Publishing Failed"
               echo "Backup GitHub Actions artifacts \`app-debug-apk\` and \`cosmic-admin-debug-apk\` remain available."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::User & Admin APK Gradle build did not complete successfully."
+            {
+              echo "### APK Build Failed"
+              echo "Check the 'Build User & Admin debug APKs' step logs above."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
