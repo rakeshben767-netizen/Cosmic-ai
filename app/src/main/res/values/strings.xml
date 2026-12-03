@@ -1,5 +1,4 @@
 <resources>
-    <string name="app_name">COSMIC AI</string>
     <string name="cosmic_server_url">https://cosmic-ai-production.up.railway.app</string>
     <string name="default_web_client_id">39503961922-a6pcths06hp3hu3fuut4b3iocs6jp7eu.apps.googleusercontent.com</string>
 </resources>

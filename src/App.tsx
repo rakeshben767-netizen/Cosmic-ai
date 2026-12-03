@@ -13,6 +13,7 @@ import {
   MicOff,
   MoreVertical,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   SquarePen,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal.tsx';
 import { AdminAccessModal } from './components/AdminAccessModal.tsx';
+import { AdminAppShell } from './components/AdminAppShell.tsx';
 import { AuthGateScreen } from './components/AuthGateScreen.tsx';
 import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
 import { ChatThread } from './components/ChatThread.tsx';
@@ -65,7 +67,11 @@ interface SpeechRecognitionInstanceLike {
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
 
 export default function App() {
+  const live = useCosmicLive();
   const {
+    appFlavor,
+    securityStatus,
+    isSecurityBlocked,
     mode,
     cosmicState,
     isMicMuted,
@@ -112,6 +118,7 @@ export default function App() {
     adminLoading,
     adminError,
     adminOwnerEmailVerified,
+    setAdminLiveStreamEnabled,
     subscriptionModalOpen,
     upgradePromptReason,
     billingBusy,
@@ -167,7 +174,7 @@ export default function App() {
     clearPowerOnAdNotice,
     clearError,
     clearMicNotice,
-  } = useCosmicLive();
+  } = live;
 
   const [surfaceView, setSurfaceView] = useState<'chat' | 'voice'>('chat');
   const [resetViewSignal, setResetViewSignal] = useState(0);
@@ -218,6 +225,10 @@ export default function App() {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
   }, [textDraft]);
+
+  useEffect(() => {
+    setAdminLiveStreamEnabled(appFlavor === 'web' && isOwner && ownerAdminModalOpen);
+  }, [appFlavor, isOwner, ownerAdminModalOpen, setAdminLiveStreamEnabled]);
 
   // Cleanup active dictation on unmount
   useEffect(() => {
@@ -362,6 +373,11 @@ export default function App() {
       ? getSubscriptionPlanById(entitlement.planId).title
       : null;
 
+  // Dedicated standalone Admin App APK shell (Zero Ads, Unlimited Both AI, Live User/Hacker Report)
+  if (appFlavor === 'admin') {
+    return <AdminAppShell live={live} />;
+  }
+
   // Mandatory Auth Gate before accessing Cosmic AI (never flash Sign-Up form while authLoading is true)
   if (!userProfile) {
     return (
@@ -380,6 +396,47 @@ export default function App() {
           onOpenDeleteAccount={() => setPrivacyModalOpen(false)}
         />
       </>
+    );
+  }
+
+  // Device Integrity / Hacker Lockout Screen (User ID already flagged RED in Admin Panel)
+  if (isSecurityBlocked) {
+    return (
+      <div
+        data-testid="security-shield-screen"
+        className="flex h-[100dvh] w-screen flex-col items-center justify-center bg-[#060913] px-5 text-center text-slate-100"
+      >
+        <div className="w-full max-w-md rounded-2xl border-2 border-red-500 bg-[#1a0910] p-6 shadow-2xl">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-red-500/50 bg-red-500/20 text-red-400">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <p className="font-mono text-[11px] font-bold tracking-widest text-red-400 uppercase">
+            Cosmic Security Shield
+          </p>
+          <h1 className="font-display mt-1.5 text-lg font-bold tracking-wide text-white uppercase">
+            App Integrity Check Failed
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed text-slate-200">
+            {securityStatus?.userMessage ||
+              'Unsupported tampering or hacking tool detected on this device. Uninstall the tampering tool to use COSMIC AI.'}
+          </p>
+          {securityStatus?.blockedPackage && (
+            <p className="mt-2 rounded-lg border border-red-500/35 bg-black/40 px-2.5 py-1 font-mono text-[11px] text-red-300">
+              Detected: {securityStatus.blockedPackage}
+            </p>
+          )}
+          <div className="mt-5 flex justify-center">
+            <button
+              type="button"
+              onClick={() => void signOutAccount()}
+              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-red-600 px-5 text-xs font-bold text-white hover:bg-red-500"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -606,7 +663,7 @@ export default function App() {
                   <span className={latencyStatus.textClass}>{latencyStatus.label}</span>
                 </div>
 
-                {isOwner && (
+                {appFlavor === 'web' && isOwner && (
                   <button
                     type="button"
                     onClick={() => {
@@ -751,7 +808,7 @@ export default function App() {
                       <span>Cosmic Ball Voice Mode</span>
                     </button>
 
-                    {isOwner && (
+                    {appFlavor === 'web' && isOwner && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1157,8 +1214,8 @@ export default function App() {
         />
       )}
 
-      {/* Owner-Only Business & Security Admin Panel (rakeshben35@gmail.com exclusively) */}
-      {isOwner && ownerAdminModalOpen && (
+      {/* Owner-Only Business & Security Admin Panel (web preview only; User APK stays 100% pure consumer UI) */}
+      {appFlavor === 'web' && isOwner && ownerAdminModalOpen && (
         <OwnerAdminModal
           open={ownerAdminModalOpen}
           ownerEmail={userProfile.email}

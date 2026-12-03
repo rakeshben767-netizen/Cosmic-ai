@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,8 +8,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
-const ANDROID_ASSETS_DIR = path.join(ROOT_DIR, 'app', 'src', 'main', 'assets', 'cosmic');
-const VAULT_FILE = path.join(ANDROID_ASSETS_DIR, 'cosmic_vault.dat');
+const MAIN_ASSETS_DIR = path.join(ROOT_DIR, 'app', 'src', 'main', 'assets', 'cosmic');
+const FLAVORS = ['user', 'admin'];
 
 const VAULT_MAGIC = Buffer.from('CSMV', 'ascii');
 const VAULT_VERSION = 0x01;
@@ -70,7 +71,7 @@ function collectFilesRecursive(dir, baseDir) {
   return results;
 }
 
-export function packVault(distDir = DIST_DIR, outVaultPath = VAULT_FILE) {
+export function packVault(distDir = DIST_DIR, outVaultPath = path.join(ROOT_DIR, 'app', 'src', 'user', 'assets', 'cosmic', 'cosmic_vault.dat')) {
   if (!fs.existsSync(path.join(distDir, 'index.html'))) {
     throw new Error(`Missing ${path.join(distDir, 'index.html')}. Run vite build first.`);
   }
@@ -118,7 +119,7 @@ export function packVault(distDir = DIST_DIR, outVaultPath = VAULT_FILE) {
   };
 }
 
-export function verifyAndUnpackVault(vaultPath = VAULT_FILE) {
+export function verifyAndUnpackVault(vaultPath) {
   const bytes = fs.readFileSync(vaultPath);
   if (bytes.length < 4 + 1 + 16 + 16 + 32) {
     throw new Error('Vault container truncated.');
@@ -160,27 +161,58 @@ export function verifyAndUnpackVault(vaultPath = VAULT_FILE) {
   return map;
 }
 
-function cleanPlaintextAndroidWebAssets() {
+function cleanPlaintextAndroidWebAssets(dir) {
   for (const name of ['index.html', 'privacy-policy.html']) {
-    const target = path.join(ANDROID_ASSETS_DIR, name);
+    const target = path.join(dir, name);
     if (fs.existsSync(target)) {
       fs.rmSync(target, { force: true });
     }
   }
-  const assetsSubdir = path.join(ANDROID_ASSETS_DIR, 'assets');
+  const assetsSubdir = path.join(dir, 'assets');
   if (fs.existsSync(assetsSubdir)) {
     fs.rmSync(assetsSubdir, { recursive: true, force: true });
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  cleanPlaintextAndroidWebAssets();
-  const result = packVault(DIST_DIR, VAULT_FILE);
-  const verified = verifyAndUnpackVault(VAULT_FILE);
-  if (verified.size !== result.fileCount) {
-    throw new Error(`Vault round-trip mismatch: expected ${result.fileCount}, got ${verified.size}`);
+function runViteBuild(flavor) {
+  const viteBin = path.join(ROOT_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
+  const env = { ...process.env };
+  if (flavor) {
+    env.VITE_APP_FLAVOR = flavor;
+  } else {
+    delete env.VITE_APP_FLAVOR;
   }
-  console.log(
-    `Packed & verified ${result.fileCount} web assets into ${path.relative(ROOT_DIR, VAULT_FILE)} (${result.vaultBytes} bytes).`,
-  );
+  execFileSync(process.execPath, [viteBin, 'build'], {
+    cwd: ROOT_DIR,
+    env,
+    stdio: 'inherit',
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  // Remove shared main vault so user/admin flavor vaults never collide during APK mergeAssets
+  cleanPlaintextAndroidWebAssets(MAIN_ASSETS_DIR);
+  const staleMainVault = path.join(MAIN_ASSETS_DIR, 'cosmic_vault.dat');
+  if (fs.existsSync(staleMainVault)) {
+    fs.rmSync(staleMainVault, { force: true });
+  }
+
+  for (const flavor of FLAVORS) {
+    const flavorAssetsDir = path.join(ROOT_DIR, 'app', 'src', flavor, 'assets', 'cosmic');
+    const vaultPath = path.join(flavorAssetsDir, 'cosmic_vault.dat');
+    cleanPlaintextAndroidWebAssets(flavorAssetsDir);
+    console.log(`\nBuilding Vite bundle for Android flavor "${flavor}"...`);
+    runViteBuild(flavor);
+    const result = packVault(DIST_DIR, vaultPath);
+    const verified = verifyAndUnpackVault(vaultPath);
+    if (verified.size !== result.fileCount) {
+      throw new Error(`Vault round-trip mismatch (${flavor}): expected ${result.fileCount}, got ${verified.size}`);
+    }
+    console.log(
+      `Packed & verified ${result.fileCount} web assets into ${path.relative(ROOT_DIR, vaultPath)} (${result.vaultBytes} bytes).`,
+    );
+  }
+
+  console.log('\nRestoring standard web preview dist build...');
+  runViteBuild(null);
 }

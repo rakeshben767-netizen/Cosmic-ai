@@ -402,9 +402,9 @@ export function OwnerAdminModal({
               {(
                 [
                   { id: 'all', label: `All (${users.length})` },
+                  { id: 'flagged', label: `Hackers (${stats.flaggedUsers})` },
                   { id: 'active', label: `Active (${stats.activeUsers})` },
                   { id: 'premium', label: `Premium (${stats.premiumUsers})` },
-                  { id: 'flagged', label: `Hack Flag (${stats.flaggedUsers})` },
                   { id: 'banned', label: `Banned (${stats.bannedUsers})` },
                 ] as Array<{ id: AdminFilterTab; label: string }>
               ).map((tab) => (
@@ -414,8 +414,12 @@ export function OwnerAdminModal({
                   onClick={() => setFilterTab(tab.id)}
                   className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
                     filterTab === tab.id
-                      ? 'bg-sky-500/25 text-sky-100'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? tab.id === 'flagged'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-sky-500/25 text-sky-100'
+                      : tab.id === 'flagged' && stats.flaggedUsers > 0
+                        ? 'text-red-300 hover:bg-red-500/15'
+                        : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {tab.label}
@@ -447,12 +451,10 @@ export function OwnerAdminModal({
                   <div
                     key={u.uid}
                     data-testid={`admin-user-row-${u.uid}`}
-                    className={`rounded-xl border p-3.5 transition-colors ${
-                      u.isBanned
-                        ? 'border-red-500/40 bg-[#180d14]'
-                        : u.deviceTampered
-                          ? 'border-amber-400/40 bg-[#17120c]'
-                          : 'border-white/10 bg-[#0c1322]'
+                    className={`rounded-xl p-3.5 transition-colors ${
+                      u.deviceTampered || u.isBanned
+                        ? 'border-2 border-red-500 bg-[#2a0910] shadow-[0_0_24px_rgba(239,68,68,0.22)]'
+                        : 'border border-white/10 bg-[#0c1322]'
                     }`}
                   >
                     <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
@@ -461,8 +463,8 @@ export function OwnerAdminModal({
                         <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                              u.isBanned
-                                ? 'bg-red-500'
+                              u.deviceTampered || u.isBanned
+                                ? 'animate-pulse bg-red-500'
                                 : isLiveOnline
                                   ? 'bg-emerald-400'
                                   : isActive24h
@@ -478,15 +480,15 @@ export function OwnerAdminModal({
                               Owner
                             </span>
                           )}
-                          {u.isBanned && (
-                            <span className="rounded bg-red-500/25 px-1.5 py-0.5 font-mono text-[10px] font-bold text-red-200 uppercase">
-                              Banned ID
+                          {u.deviceTampered && (
+                            <span className="inline-flex items-center gap-1 rounded bg-red-600 px-2 py-0.5 font-mono text-[10px] font-extrabold text-white uppercase">
+                              <AlertTriangle className="h-3 w-3" />
+                              HACKER DETECTED
                             </span>
                           )}
-                          {u.deviceTampered && (
-                            <span className="inline-flex items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200 uppercase">
-                              <AlertTriangle className="h-3 w-3" />
-                              Hack / Tamper Flag
+                          {u.isBanned && (
+                            <span className="rounded bg-red-600 px-2 py-0.5 font-mono text-[10px] font-extrabold text-white uppercase">
+                              BANNED ID
                             </span>
                           )}
                         </div>

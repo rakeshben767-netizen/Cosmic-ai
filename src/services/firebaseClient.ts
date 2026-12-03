@@ -534,6 +534,166 @@ export async function fetchAllUsersForAdmin(
   }
 }
 
+export function subscribeAllUsersForAdmin(
+  onUsers: (users: AdminUserRecord[]) => void,
+  onError: (message: string) => void,
+  backendBaseUrl = '',
+): () => void {
+  const user = firebaseAuth.currentUser;
+  if (!user || !isOwnerAdminEmail(user.email)) {
+    onError('Only the verified Cosmic AI owner can view the Admin Panel.');
+    return () => {};
+  }
+  if (!user.emailVerified) {
+    onError(
+      'Please verify your owner email or sign in via Continue with Google (rakeshben35@gmail.com) to unlock Live Admin Report.',
+    );
+    return () => {};
+  }
+
+  let unsubscribed = false;
+  const verifiedCache = new Map<string, SubscriptionPlanId>();
+
+  const unsub = onSnapshot(
+    collection(firestoreDb, 'users'),
+    (usersSnap) => {
+      if (unsubscribed) return;
+      const rawUsers: AdminUserRecord[] = [];
+      for (const uDoc of usersSnap.docs) {
+        const d = uDoc.data() as Record<string, unknown>;
+        const uid = String(d.uid || uDoc.id);
+        const isRowOwner = isOwnerAdminEmail(typeof d.email === 'string' ? d.email : null);
+
+        let planId = normalizePlanIdField(d.activePlanId);
+        let tier: 'free' | 'pro' = d.subscriptionTier === 'pro' ? 'pro' : 'free';
+        const cachedPlan = verifiedCache.get(uid);
+        if (cachedPlan) {
+          tier = 'pro';
+          planId = cachedPlan;
+        }
+        if (isRowOwner) {
+          tier = 'pro';
+          planId = 'owner_unlimited';
+        }
+
+        rawUsers.push({
+          uid,
+          displayName: String(d.displayName || 'Cosmic User'),
+          email: typeof d.email === 'string' ? d.email : null,
+          phoneNumber: typeof d.phoneNumber === 'string' ? d.phoneNumber : null,
+          photoURL: typeof d.photoURL === 'string' ? d.photoURL : null,
+          provider:
+            d.provider === 'google' || d.provider === 'email' || d.provider === 'phone'
+              ? d.provider
+              : 'unknown',
+          subscriptionTier: tier,
+          activePlanId: planId,
+          adsWatchedCount: typeof d.adsWatchedCount === 'number' ? d.adsWatchedCount : 0,
+          lastActiveAtMs: parseTimestampMs(d.lastActiveAtMs, parseTimestampMs(d.updatedAt, 0)),
+          createdAtMs: parseTimestampMs(d.createdAt, 0),
+          isBanned: isRowOwner ? false : Boolean(d.isBanned),
+          bannedReason: typeof d.bannedReason === 'string' ? d.bannedReason : null,
+          securityFlag: typeof d.securityFlag === 'string' ? d.securityFlag : null,
+          deviceTampered: Boolean(d.deviceTampered),
+        });
+      }
+
+      const sortUsers = (list: AdminUserRecord[]) =>
+        [...list].sort((a, b) => {
+          if (a.deviceTampered !== b.deviceTampered) return a.deviceTampered ? -1 : 1;
+          if (a.isBanned !== b.isBanned) return a.isBanned ? -1 : 1;
+          return b.lastActiveAtMs - a.lastActiveAtMs;
+        });
+
+      onUsers(sortUsers(rawUsers));
+
+      // Background enrichment for verified Google Play subscriptionReceipts
+      void (async () => {
+        const receiptInputs: Array<{ uid: string; entitlementToken: string }> = [];
+        await Promise.all(
+          rawUsers.map(async (u) => {
+            if (u.activePlanId === 'owner_unlimited' || verifiedCache.has(u.uid)) return;
+            try {
+              const recSnap = await getDocs(
+                collection(firestoreDb, 'users', u.uid, 'subscriptionReceipts'),
+              );
+              const latest = recSnap.docs
+                .map((r) => r.data() as Record<string, unknown>)
+                .sort((a, b) => Number(b.verifiedAtMs || 0) - Number(a.verifiedAtMs || 0))[0];
+              if (latest && typeof latest.entitlementToken === 'string') {
+                receiptInputs.push({ uid: u.uid, entitlementToken: latest.entitlementToken });
+              }
+            } catch {
+              // ignore per-user receipt fetch error
+            }
+          }),
+        );
+        if (unsubscribed || receiptInputs.length === 0) return;
+        try {
+          const idToken = await user.getIdToken();
+          const res = await fetch(`${backendBaseUrl}/api/admin/verify-receipts`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ receipts: receiptInputs }),
+          });
+          if (!res.ok || unsubscribed) return;
+          const data = (await res.json()) as {
+            ok?: boolean;
+            verifiedByUid?: Record<string, { planId?: string }>;
+          };
+          if (data.ok && data.verifiedByUid) {
+            let changed = false;
+            for (const row of rawUsers) {
+              const verified = data.verifiedByUid[row.uid];
+              if (verified && isValidSubscriptionPlanId(verified.planId)) {
+                verifiedCache.set(row.uid, verified.planId);
+                row.subscriptionTier = 'pro';
+                row.activePlanId = verified.planId;
+                changed = true;
+              }
+            }
+            if (changed && !unsubscribed) {
+              onUsers(sortUsers(rawUsers));
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+      })();
+    },
+    (error) => {
+      if (unsubscribed) return;
+      const errInfo: FirestoreErrorInfo = {
+        error: error instanceof Error ? error.message : String(error),
+        authInfo: {
+          userId: firebaseAuth.currentUser?.uid,
+          email: firebaseAuth.currentUser?.email,
+          emailVerified: firebaseAuth.currentUser?.emailVerified,
+          isAnonymous: firebaseAuth.currentUser?.isAnonymous,
+          tenantId: firebaseAuth.currentUser?.tenantId,
+          providerInfo:
+            firebaseAuth.currentUser?.providerData?.map((provider) => ({
+              providerId: provider.providerId,
+              email: provider.email,
+            })) || [],
+        },
+        operationType: OperationType.LIST,
+        path: 'users',
+      };
+      console.error('Firestore Error: ', JSON.stringify(errInfo));
+      onError(error.message || 'Permission error reading live user data.');
+    },
+  );
+
+  return () => {
+    unsubscribed = true;
+    unsub();
+  };
+}
+
 export async function setUserBanStatusInCloud(
   targetUid: string,
   banned: boolean,

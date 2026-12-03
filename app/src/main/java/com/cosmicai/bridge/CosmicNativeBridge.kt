@@ -12,6 +12,7 @@ import android.provider.Settings
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
 import com.cosmicai.ads.UnityAdsManager
+import com.cosmicai.app.BuildConfig
 import com.cosmicai.app.MainActivity
 import com.cosmicai.billing.PlayBillingManager
 import com.cosmicai.security.CosmicSecurityGuard
@@ -364,6 +365,9 @@ class CosmicNativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun triggerRewardedAd(trigger: String?): String {
+        if (BuildConfig.IS_ADMIN_APP) {
+            return jsonResult(false, "Ads disabled in Admin edition.")
+        }
         if (CosmicSecurityGuard.isCompromised(context)) {
             return jsonResult(false, "Security integrity check failed.")
         }
@@ -381,6 +385,9 @@ class CosmicNativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun reloadRewardedAd(): String {
+        if (BuildConfig.IS_ADMIN_APP) {
+            return jsonResult(false, "Ads disabled in Admin edition.")
+        }
         UnityAdsManager.loadRewarded()
         return jsonResult(true, "Rewarded ad reload requested.")
     }

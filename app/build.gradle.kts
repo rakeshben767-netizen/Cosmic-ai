@@ -37,9 +37,27 @@ android {
         applicationId = "com.cosmicai.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         buildConfigField("String", "EXPECTED_CERT_SHA256", "\"\"")
+        buildConfigField("boolean", "IS_ADMIN_APP", "false")
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("user") {
+            dimension = "edition"
+            applicationId = "com.cosmicai.app"
+            buildConfigField("boolean", "IS_ADMIN_APP", "false")
+            resValue("string", "app_name", "COSMIC AI")
+        }
+        create("admin") {
+            dimension = "edition"
+            applicationId = "com.cosmicai.admin"
+            versionNameSuffix = "-admin"
+            buildConfigField("boolean", "IS_ADMIN_APP", "true")
+            resValue("string", "app_name", "COSMIC Admin")
+        }
     }
 
     signingConfigs {

@@ -101,7 +101,7 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(false)
 
         val initialSecurity = CosmicSecurityGuard.verify(this)
-        if (!initialSecurity.secure) {
+        if (!initialSecurity.secure && initialSecurity.reasonCode != "BLOCKED_TAMPER_TOOL") {
             showSecurityShieldScreen(initialSecurity)
             return
         }
@@ -178,17 +178,21 @@ class MainActivity : AppCompatActivity() {
         }
         setContentView(rootContainer)
 
-        UnityAdsManager.attachActivity(this)
-        UnityAdsManager.initialize(applicationContext)
+        if (!BuildConfig.IS_ADMIN_APP) {
+            UnityAdsManager.attachActivity(this)
+            UnityAdsManager.initialize(applicationContext)
+            observeUnityAds()
+        }
         PlayBillingManager.attachActivity(this)
         PlayBillingManager.initialize(applicationContext)
-        observeUnityAds()
         observePlayBilling()
 
         activeWebView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                pushUnityStateToWebView()
+                if (!BuildConfig.IS_ADMIN_APP) {
+                    pushUnityStateToWebView()
+                }
             }
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -676,7 +680,7 @@ class MainActivity : AppCompatActivity() {
         applyFullScreenMode()
 
         val security = CosmicSecurityGuard.verify(this)
-        if (!security.secure) {
+        if (!security.secure && security.reasonCode != "BLOCKED_TAMPER_TOOL") {
             showSecurityShieldScreen(security)
             return
         }
@@ -684,13 +688,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        UnityAdsManager.attachActivity(this)
+        if (!BuildConfig.IS_ADMIN_APP) {
+            UnityAdsManager.attachActivity(this)
+        }
         PlayBillingManager.attachActivity(this)
         while (true) {
             val msg = pendingSnackbarMessages.removeFirstOrNull() ?: break
             Snackbar.make(rootContainer, msg, Snackbar.LENGTH_LONG).show()
         }
-        pushUnityStateToWebView()
+        if (!BuildConfig.IS_ADMIN_APP) {
+            pushUnityStateToWebView()
+        }
     }
 
     override fun onPause() {
@@ -751,7 +759,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         dismissAuthPopup()
-        UnityAdsManager.detachActivity(this)
+        if (!BuildConfig.IS_ADMIN_APP) {
+            UnityAdsManager.detachActivity(this)
+        }
         PlayBillingManager.detachActivity(this)
         webView?.destroy()
         webView = null

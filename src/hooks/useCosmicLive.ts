@@ -95,7 +95,12 @@ import {
 } from '../utils/pcmAudio.ts';
 import { normalizeTaporiTextForSpeech } from '../utils/taporiPhonetics.ts';
 import { executeSafeToolCall, sanitizeActionArgsForLog } from '../utils/safeActions.ts';
-import { detectBridgeEnvironment, getCosmicNativeBridge } from '../utils/androidBridge.ts';
+import {
+  detectBridgeEnvironment,
+  getCosmicNativeBridge,
+  type NativeSecurityStatus,
+} from '../utils/androidBridge.ts';
+import { getAppFlavor, type CosmicAppFlavor } from '../utils/appFlavor.ts';
 import {
   computeReconnectDelayMs,
   formatConnectionFailureReason,
@@ -132,6 +137,7 @@ import {
   signInWithGoogleAccount,
   signOutFirebaseUser,
   signUpWithEmailAccount,
+  subscribeAllUsersForAdmin,
   subscribeAuthState,
   subscribeToUserProfileStatus,
   syncConversationToCloud,
@@ -453,6 +459,13 @@ export function useCosmicLive() {
     backendLatencyMs: null,
   }));
 
+  const appFlavor: CosmicAppFlavor = getAppFlavor();
+  const isAdminApp = appFlavor === 'admin';
+
+  const [securityStatus, setSecurityStatus] = useState<NativeSecurityStatus | null>(null);
+  const [adminLiveStreamEnabled, setAdminLiveStreamEnabled] = useState<boolean>(
+    () => appFlavor === 'admin',
+  );
   const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
   const [adminStats, setAdminStats] = useState<AdminDashboardStats>({
     totalUsers: 0,
@@ -469,10 +482,13 @@ export function useCosmicLive() {
   );
 
   const isOwner = isOwnerAdminEmail(userProfile?.email);
-  const isPremium = isEntitlementCurrentlyActive(entitlement) || isOwner;
+  const isPremium = isEntitlementCurrentlyActive(entitlement) || isOwner || isAdminApp;
   const isAdFreeUnlimited = isPremium;
   const isBanned = Boolean(userProfile?.isBanned && !isOwner);
   const bannedReason = isBanned ? userProfile?.bannedReason ?? null : null;
+  const isSecurityBlocked = Boolean(
+    !isAdminApp && securityStatus && !securityStatus.secure,
+  );
 
   const modeRef = useRef<CosmicMode>(mode);
   const activeChannelRef = useRef<ConversationChannel>(activeChannel);
@@ -496,6 +512,8 @@ export function useCosmicLive() {
   const isOwnerRef = useRef<boolean>(isOwner);
   const isBannedRef = useRef<boolean>(isBanned);
   const bannedReasonRef = useRef<string | null>(bannedReason);
+  const isSecurityBlockedRef = useRef<boolean>(isSecurityBlocked);
+  const securityMessageRef = useRef<string | null>(securityStatus?.userMessage ?? null);
   const usageQuotaRef = useRef<UsageQuotaSnapshot>(usageQuota);
   const lastQuotaCloudSyncAtRef = useRef<number>(0);
   const sessionDurationStateRef = useRef<PersistedSessionDurationState>(sessionDurationState);
@@ -611,7 +629,7 @@ export function useCosmicLive() {
   useEffect(() => {
     entitlementRef.current = entitlement;
     const ownerActive = isOwnerAdminEmail(userProfile?.email);
-    const active = isEntitlementCurrentlyActive(entitlement) || ownerActive;
+    const active = isEntitlementCurrentlyActive(entitlement) || ownerActive || isAdminApp;
     isOwnerRef.current = ownerActive;
     isPremiumRef.current = active;
     if (active) {
@@ -620,12 +638,30 @@ export function useCosmicLive() {
       setAdSnackbarMessage(null);
       setAdElapsedActiveMs(0);
     }
-  }, [entitlement, userProfile?.email]);
+  }, [entitlement, isAdminApp, userProfile?.email]);
 
   useEffect(() => {
     isBannedRef.current = isBanned;
     bannedReasonRef.current = bannedReason;
   }, [bannedReason, isBanned]);
+
+  useEffect(() => {
+    isSecurityBlockedRef.current = isSecurityBlocked;
+    securityMessageRef.current = securityStatus?.userMessage ?? null;
+  }, [isSecurityBlocked, securityStatus?.userMessage]);
+
+  // Check native security status immediately on mount in User/Web flavor
+  useEffect(() => {
+    if (isAdminApp) return;
+    const bridge = getCosmicNativeBridge();
+    if (!bridge?.getSecurityStatus) return;
+    void bridge
+      .getSecurityStatus()
+      .then((sec) => {
+        if (sec) setSecurityStatus(sec);
+      })
+      .catch(() => {});
+  }, [isAdminApp]);
 
   useEffect(() => {
     usageQuotaRef.current = usageQuota;
@@ -876,11 +912,21 @@ export function useCosmicLive() {
             void bridge
               .getSecurityStatus()
               .then((sec) => {
+                if (sec && !cancelled) {
+                  setSecurityStatus(sec);
+                }
                 if (sec && !sec.secure) {
                   const flag =
                     [sec.reasonCode, sec.blockedPackage, sec.userMessage]
                       .filter(Boolean)
                       .join(': ') || 'Tamper/hack environment detected';
+                  if (!cancelled) {
+                    setUserProfile((prev) =>
+                      prev && prev.uid === user.uid
+                        ? { ...prev, deviceTampered: true, securityFlag: flag }
+                        : prev,
+                    );
+                  }
                   return touchUserActivityInCloud(user.uid, { compromised: true, flag });
                 }
                 return touchUserActivityInCloud(user.uid);
@@ -2268,6 +2314,14 @@ export function useCosmicLive() {
   const connect = useCallback(async () => {
     if (stateRef.current === 'CONNECTING') return;
 
+    if (isSecurityBlockedRef.current) {
+      setErrorMessage(
+        securityMessageRef.current ||
+          'App integrity check failed. Uninstall tampering tools to continue.',
+      );
+      return;
+    }
+
     if (isBannedRef.current && !isOwnerRef.current) {
       setErrorMessage(
         bannedReasonRef.current || 'Your account has been suspended by the administrator.',
@@ -2453,6 +2507,14 @@ export function useCosmicLive() {
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+
+      if (isSecurityBlockedRef.current) {
+        setErrorMessage(
+          securityMessageRef.current ||
+            'App integrity check failed. Uninstall tampering tools to continue.',
+        );
+        return;
+      }
 
       if (isBannedRef.current && !isOwnerRef.current) {
         setErrorMessage(
@@ -2818,7 +2880,7 @@ export function useCosmicLive() {
 
   const dispatchRewardedAdTrigger = useCallback(
     (trigger: AdTriggerType) => {
-      if (isPremiumRef.current) {
+      if (isAdminApp || isPremiumRef.current) {
         if (trigger === 'power_on') {
           void connect();
         }
@@ -2854,11 +2916,19 @@ export function useCosmicLive() {
         handleAdResolution(trigger, 'fallback_no_fill_or_error');
       }
     },
-    [connect, handleAdResolution],
+    [connect, handleAdResolution, isAdminApp],
   );
 
   const requestPowerOnWithAd = useCallback(() => {
     if (stateRef.current === 'CONNECTING') return;
+
+    if (isSecurityBlockedRef.current) {
+      setErrorMessage(
+        securityMessageRef.current ||
+          'App integrity check failed. Uninstall tampering tools to continue.',
+      );
+      return;
+    }
 
     if (isBannedRef.current && !isOwnerRef.current) {
       setErrorMessage(
@@ -3122,6 +3192,22 @@ export function useCosmicLive() {
 
   const runLiveKnowledgeSearch = useCallback(
     async (query: string, category = 'general'): Promise<LiveKnowledgeSearchResult> => {
+      if (isSecurityBlockedRef.current) {
+        const reason =
+          securityMessageRef.current || 'App integrity check failed.';
+        return {
+          ok: false,
+          query,
+          category,
+          fetchedAt: new Date().toISOString(),
+          offline: false,
+          summary: reason,
+          items: [],
+          sources: [],
+          error: reason,
+        };
+      }
+
       if (isBannedRef.current && !isOwnerRef.current) {
         const reason =
           bannedReasonRef.current || 'Your account has been suspended by the administrator.';
@@ -3624,8 +3710,12 @@ export function useCosmicLive() {
     }
   }, []);
 
-  // Subscribe to native Unity Ads updates & run aggressive 4m (Normal) / 3m (Badmash) loop for Free users
+  // Subscribe to native Unity Ads updates & run aggressive 4m (Normal) / 3m (Badmash) loop for Free users (strictly disabled in Admin APK)
   useEffect(() => {
+    if (isAdminApp) {
+      return;
+    }
+
     const win = window as unknown as {
       __onCosmicUnityAdsState?: (snapshot: UnityAdsSnapshot) => void;
       __onCosmicUnityAdsMessage?: (message: string) => void;
@@ -3733,7 +3823,7 @@ export function useCosmicLive() {
       delete win.__onCosmicUnityAdsMessage;
       delete win.__onCosmicUnityAdsRuleEvent;
     };
-  }, [dispatchRewardedAdTrigger, handleAdResolution, userProfile?.uid]);
+  }, [dispatchRewardedAdTrigger, handleAdResolution, isAdminApp, userProfile?.uid]);
 
   // Track active Normal text duration silently and lock once daily free limit is reached
   useEffect(() => {
@@ -3758,12 +3848,12 @@ export function useCosmicLive() {
     return () => window.clearInterval(timerId);
   }, [activeChannel, isChatResponding, isPremium, mode, recordQuotaDelta, userProfile]);
 
-  // Immediately disconnect voice if account is banned
+  // Immediately disconnect voice if account is banned or device is compromised
   useEffect(() => {
-    if (isBanned) {
+    if (isBanned || isSecurityBlocked) {
       disconnect();
     }
-  }, [disconnect, isBanned]);
+  }, [disconnect, isBanned, isSecurityBlocked]);
 
   // Periodic 60s activity + native tamper heartbeat so Active Users & Hack flags stay accurate in Admin Panel
   useEffect(() => {
@@ -3776,11 +3866,17 @@ export function useCosmicLive() {
         void bridge
           .getSecurityStatus()
           .then((sec) => {
+            if (sec) setSecurityStatus(sec);
             if (sec && !sec.secure) {
               const flag =
                 [sec.reasonCode, sec.blockedPackage, sec.userMessage]
                   .filter(Boolean)
                   .join(': ') || 'Tamper/hack environment detected';
+              setUserProfile((prev) =>
+                prev && prev.uid === uid
+                  ? { ...prev, deviceTampered: true, securityFlag: flag }
+                  : prev,
+              );
               return touchUserActivityInCloud(uid, { compromised: true, flag });
             }
             return touchUserActivityInCloud(uid);
@@ -3793,6 +3889,41 @@ export function useCosmicLive() {
     const timerId = window.setInterval(heartbeat, 60_000);
     return () => window.clearInterval(timerId);
   }, [userProfile?.uid]);
+
+  // Real-time Firestore onSnapshot listener for Admin Dashboard live report
+  useEffect(() => {
+    if (!(adminLiveStreamEnabled || isAdminApp)) return;
+    const current = firebaseAuth.currentUser;
+    if (!isOwner || !adminOwnerEmailVerified || !current) return;
+
+    setAdminLoading(true);
+    setAdminError(null);
+    const unsubscribe = subscribeAllUsersForAdmin(
+      (rows) => {
+        const now = Date.now();
+        setAdminUsers(rows);
+        setAdminStats({
+          totalUsers: rows.length,
+          activeUsers: rows.filter((u) => now - u.lastActiveAtMs <= 24 * 60 * 60 * 1000).length,
+          premiumUsers: rows.filter((u) => u.subscriptionTier === 'pro' || Boolean(u.activePlanId))
+            .length,
+          totalAdsWatched: rows.reduce((sum, u) => sum + (u.adsWatchedCount || 0), 0),
+          bannedUsers: rows.filter((u) => u.isBanned).length,
+          flaggedUsers: rows.filter((u) => u.deviceTampered).length,
+        });
+        setAdminLoading(false);
+      },
+      (errMsg) => {
+        setAdminError(errMsg || 'Unable to stream live user data.');
+        setAdminLoading(false);
+      },
+      resolveHttpBaseUrl(backendUrlRef.current),
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [adminLiveStreamEnabled, adminOwnerEmailVerified, isAdminApp, isOwner]);
 
   // Track active voice session duration silently and lock once daily free limit is reached (Unlimited for Pro & Owner)
   useEffect(() => {
@@ -4081,6 +4212,9 @@ export function useCosmicLive() {
   const activeAdInterval = getAdIntervalForMode(mode);
 
   return {
+    appFlavor,
+    securityStatus,
+    isSecurityBlocked,
     mode,
     activeChannel,
     cosmicState,
@@ -4129,6 +4263,7 @@ export function useCosmicLive() {
     adminLoading,
     adminError,
     adminOwnerEmailVerified,
+    setAdminLiveStreamEnabled,
     usageQuota,
     subscriptionModalOpen,
     upgradePromptReason,
