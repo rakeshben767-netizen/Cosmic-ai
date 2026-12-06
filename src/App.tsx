@@ -13,17 +13,20 @@ import {
   MicOff,
   MoreVertical,
   Send,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   SquarePen,
+  StopCircle,
   UserCheck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal.tsx';
-import { AdminAccessModal } from './components/AdminAccessModal.tsx';
 import { AdminAppShell } from './components/AdminAppShell.tsx';
+import { AutomationCenterModal } from './components/AutomationCenterModal.tsx';
 import { AuthGateScreen } from './components/AuthGateScreen.tsx';
 import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
 import { ChatThread } from './components/ChatThread.tsx';
@@ -78,10 +81,11 @@ export default function App() {
     voiceOutputEnabled,
     liveVoiceOutputEnabled,
     isChatResponding,
-    isDeveloperVerified,
-    isAdminAuthenticated,
     features,
     pendingWhatsAppDraft,
+    pendingActionConfirmation,
+    automationHistory,
+    automationStatus,
     errorMessage,
     micNotice,
     backendUrl,
@@ -153,8 +157,15 @@ export default function App() {
     clearLiveKnowledge,
     confirmWhatsAppDraft,
     dismissWhatsAppDraft,
-    verifyAdminAccess,
-    logoutAdmin,
+    confirmPendingAction,
+    dismissPendingAction,
+    refreshAutomationData,
+    stopAllAutomation,
+    startBackgroundAssistant,
+    stopBackgroundAssistant,
+    openAutomationControlCenter,
+    clearNativeAutomationHistory,
+    updateBlockedApps,
     refreshAdminDashboard,
     toggleUserBan,
     updateUserPlanByAdmin,
@@ -183,6 +194,7 @@ export default function App() {
   const [ownerAdminModalOpen, setOwnerAdminModalOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<TranscriptEntry | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [automationCenterOpen, setAutomationCenterOpen] = useState(false);
   const [adminDrawerRequested, setAdminDrawerRequested] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
@@ -532,7 +544,6 @@ export default function App() {
           moodProfile={moodProfile}
           isMicMuted={isMicMuted}
           voiceOutputEnabled={liveVoiceOutputEnabled}
-          isDeveloperVerified={isDeveloperVerified}
           isPremium={isPremium}
           voiceQuotaLabel={voiceRemainingLabel}
           pendingPowerOnUnlock={pendingPowerOnUnlock}
@@ -662,6 +673,20 @@ export default function App() {
                   <span className={`h-2 w-2 shrink-0 rounded-full ${latencyStatus.dotClass}`} />
                   <span className={latencyStatus.textClass}>{latencyStatus.label}</span>
                 </div>
+
+                {(automationStatus?.isAutomating || automationStatus?.backgroundServiceRunning) && (
+                  <button
+                    type="button"
+                    onClick={() => void stopAllAutomation()}
+                    data-testid="header-stop-all-automation"
+                    aria-label="Stop all automation"
+                    title="Stop All Automation"
+                    className="flex h-[30px] shrink-0 items-center gap-1 rounded-full border border-red-400/60 bg-red-600/85 px-2.5 text-[11px] font-bold text-white shadow-lg transition hover:bg-red-500 sm:h-9"
+                  >
+                    <StopCircle className="h-3.5 w-3.5" />
+                    <span>STOP</span>
+                  </button>
+                )}
 
                 {appFlavor === 'web' && isOwner && (
                   <button
@@ -808,6 +833,36 @@ export default function App() {
                       <span>Cosmic Ball Voice Mode</span>
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void refreshAutomationData();
+                        setAutomationCenterOpen(true);
+                      }}
+                      data-testid="menu-automation-center-button"
+                      className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-sky-100 hover:bg-sky-500/15"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Smartphone className="h-4 w-4 text-sky-400" />
+                        <span>Phone Automation Hub</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-sky-300">A-Z</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setAdminDrawerRequested(true);
+                      }}
+                      data-testid="menu-settings-features-button"
+                      className="flex min-h-[40px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
+                    >
+                      <Settings2 className="h-4 w-4 text-slate-300" />
+                      <span>Settings &amp; Live Engine</span>
+                    </button>
+
                     {appFlavor === 'web' && isOwner && (
                       <button
                         type="button"
@@ -947,6 +1002,41 @@ export default function App() {
                   >
                     OK
                   </button>
+                </div>
+              )}
+
+              {pendingActionConfirmation && (
+                <div
+                  role="alertdialog"
+                  data-testid="pending-action-confirmation"
+                  className="w-full rounded-xl border border-amber-400/50 bg-[#1a1309]/95 px-3 py-2.5 text-xs shadow-xl"
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-200">
+                      {pendingActionConfirmation.title}
+                    </span>
+                    <span className="font-mono text-[10px] text-amber-300 uppercase">
+                      Confirm Action
+                    </span>
+                  </div>
+                  <p className="mb-2 text-slate-200">{pendingActionConfirmation.description}</p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={dismissPendingAction}
+                      className="rounded-md border border-white/15 px-2.5 py-1 font-medium text-slate-300 hover:bg-white/10"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void confirmPendingAction()}
+                      className="flex items-center gap-1 rounded-md border border-amber-400/60 bg-amber-500/25 px-3 py-1 font-semibold text-amber-100 hover:bg-amber-500/35"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Confirm
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1173,46 +1263,59 @@ export default function App() {
         onDecline={dismissPermissionDisclosure}
       />
 
-      {/* Protected Developer / Admin Interface (7-tap COSMIC AI or Ctrl+Shift+D) */}
-      <AdminAccessModal
-        open={adminDrawerRequested && !isAdminAuthenticated}
-        onClose={() => setAdminDrawerRequested(false)}
-        onVerify={verifyAdminAccess}
+      {/* Phone Control & Automation Hub Modal */}
+      <AutomationCenterModal
+        open={automationCenterOpen}
+        onClose={() => setAutomationCenterOpen(false)}
+        mode={mode}
+        hasNativeBridge={bridgeRuntime.hasNativeBridge}
+        automationStatus={automationStatus}
+        automationHistory={automationHistory}
+        onRunSafeAction={runManualSafeAction}
+        onStopAllAutomation={stopAllAutomation}
+        onStartBackgroundAssistant={async (showOverlay) => {
+          await startBackgroundAssistant(showOverlay);
+        }}
+        onStopBackgroundAssistant={stopBackgroundAssistant}
+        onOpenNativeControlCenter={openAutomationControlCenter}
+        onClearHistory={clearNativeAutomationHistory}
+        onUpdateBlockedApps={updateBlockedApps}
+        onRefresh={refreshAutomationData}
       />
 
-      {isAdminAuthenticated && (
-        <SettingsFeaturesModal
-          open={adminDrawerRequested}
-          onClose={() => {
-            setAdminDrawerRequested(false);
-            logoutAdmin();
-          }}
-          mode={mode}
-          cosmicState={cosmicState}
-          features={features}
-          diagnostics={diagnostics}
-          speakerTestResult={speakerTestResult}
-          liveKnowledge={liveKnowledge}
-          unityAdsSnapshot={unityAdsSnapshot}
-          lastAdRuleEvent={lastAdRuleEvent}
-          adElapsedActiveMs={adElapsedActiveMs}
-          sessionDurationMs={sessionDurationMs}
-          sessionDurationState={sessionDurationState}
-          bridgeRuntime={bridgeRuntime}
-          backendUrl={backendUrl}
-          transcripts={transcripts}
-          recentSessions={recentSessions}
-          actionLogs={actionLogs}
-          diagnosticLogs={diagnosticLogs}
-          onUpdateFeatures={updateFeatures}
-          onSearchKnowledge={runLiveKnowledgeSearch}
-          onTestSpeaker={testSpeaker}
-          onRunSafeAction={runManualSafeAction}
-          onUpdateBackendUrl={updateBackendUrl}
-          onClearRecentSessions={clearRecentSessions}
-          onReloadRewardedAd={reloadRewardedAd}
-        />
-      )}
+      {/* COSMIC Settings, Features, Live News & Diagnostics */}
+      <SettingsFeaturesModal
+        open={adminDrawerRequested}
+        onClose={() => setAdminDrawerRequested(false)}
+        mode={mode}
+        cosmicState={cosmicState}
+        features={features}
+        diagnostics={diagnostics}
+        speakerTestResult={speakerTestResult}
+        liveKnowledge={liveKnowledge}
+        unityAdsSnapshot={unityAdsSnapshot}
+        lastAdRuleEvent={lastAdRuleEvent}
+        adElapsedActiveMs={adElapsedActiveMs}
+        sessionDurationMs={sessionDurationMs}
+        sessionDurationState={sessionDurationState}
+        bridgeRuntime={bridgeRuntime}
+        backendUrl={backendUrl}
+        transcripts={transcripts}
+        recentSessions={recentSessions}
+        actionLogs={actionLogs}
+        diagnosticLogs={diagnosticLogs}
+        onUpdateFeatures={updateFeatures}
+        onSearchKnowledge={runLiveKnowledgeSearch}
+        onTestSpeaker={testSpeaker}
+        onRunSafeAction={runManualSafeAction}
+        onUpdateBackendUrl={updateBackendUrl}
+        onClearRecentSessions={clearRecentSessions}
+        onReloadRewardedAd={reloadRewardedAd}
+        onOpenAutomationHub={() => {
+          void refreshAutomationData();
+          setAutomationCenterOpen(true);
+        }}
+      />
 
       {/* Owner-Only Business & Security Admin Panel (web preview only; User APK stays 100% pure consumer UI) */}
       {appFlavor === 'web' && isOwner && ownerAdminModalOpen && (

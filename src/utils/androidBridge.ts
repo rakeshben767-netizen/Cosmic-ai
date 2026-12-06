@@ -1,5 +1,7 @@
 import type {
   AdTriggerType,
+  AutomationHistoryEntry,
+  AutomationRuntimeStatus,
   ContactLookupMatch,
   UnityAdsSnapshot,
   WhatsAppMessageState,
@@ -16,6 +18,7 @@ export interface NativeActionResponse {
   trigger?: AdTriggerType;
   dispatched?: boolean;
   fallbackToWebPopup?: boolean;
+  data?: Record<string, unknown>;
 }
 
 export interface NativeSecurityStatus {
@@ -30,10 +33,66 @@ export interface CosmicNativeBridge {
   openApp(appName: string): Promise<NativeActionResponse>;
   openYouTubeSearch(query: string): Promise<NativeActionResponse>;
   openUrl(url: string): Promise<NativeActionResponse>;
-  makeCall(phoneNumber: string): Promise<NativeActionResponse>;
-  callContact(contactName: string): Promise<NativeActionResponse>;
+  makeCall(phoneNumber: string, confirmed?: boolean): Promise<NativeActionResponse>;
+  callContact(contactName: string, confirmed?: boolean): Promise<NativeActionResponse>;
   findContact(contactName: string): Promise<NativeActionResponse>;
-  openWhatsAppChat(phoneNumber: string, message: string): Promise<NativeActionResponse>;
+  openWhatsAppChat(
+    phoneNumber: string,
+    message: string,
+    useBusiness?: boolean,
+  ): Promise<NativeActionResponse>;
+  playMusic?: (query: string, appName?: string) => Promise<NativeActionResponse>;
+  controlMediaPlayback?: (command: string) => Promise<NativeActionResponse>;
+  playYouTubeVideo?: (query: string, autoSelectFirst?: boolean) => Promise<NativeActionResponse>;
+  controlDeviceSetting?: (
+    setting: string,
+    action?: string,
+    value?: number,
+  ) => Promise<NativeActionResponse>;
+  inspectScreen?: (
+    question?: string,
+    includeScreenshot?: boolean,
+  ) => Promise<NativeActionResponse>;
+  performScreenAction?: (
+    action: string,
+    targetText?: string,
+    inputText?: string,
+  ) => Promise<NativeActionResponse>;
+  searchWhatsAppChat?: (
+    query: string,
+    useBusiness?: boolean,
+  ) => Promise<NativeActionResponse>;
+  readVisibleWhatsAppChat?: (maxMessages?: number) => Promise<NativeActionResponse>;
+  openWhatsAppGroupOrChat?: (
+    chatName: string,
+    useBusiness?: boolean,
+  ) => Promise<NativeActionResponse>;
+  setAlarmOrTimer?: (
+    kind: string,
+    hour?: number,
+    minute?: number,
+    seconds?: number,
+    label?: string,
+  ) => Promise<NativeActionResponse>;
+  manageFilesAndNotes?: (
+    operation: string,
+    query?: string,
+    noteTitle?: string,
+    content?: string,
+  ) => Promise<NativeActionResponse>;
+  openPlayStoreApp?: (appNameOrQuery: string) => Promise<NativeActionResponse>;
+  runMultiStepAutomation?: (
+    command: string,
+    mode?: string,
+  ) => Promise<NativeActionResponse>;
+  stopAllAutomation?: () => Promise<NativeActionResponse>;
+  openAutomationControlCenter?: () => Promise<NativeActionResponse>;
+  startBackgroundAssistant?: (mode?: string, showOverlay?: boolean) => Promise<NativeActionResponse>;
+  stopBackgroundAssistant?: () => Promise<NativeActionResponse>;
+  getAutomationStatus?: () => Promise<AutomationRuntimeStatus | null>;
+  getAutomationHistory?: () => Promise<AutomationHistoryEntry[]>;
+  clearAutomationHistory?: () => Promise<NativeActionResponse>;
+  setBlockedApps?: (packages: string[]) => Promise<NativeActionResponse>;
   getUnityAdsState?: () => Promise<UnityAdsSnapshot | null>;
   triggerRewardedAd?: (trigger: AdTriggerType) => Promise<NativeActionResponse>;
   reloadRewardedAd?: () => Promise<NativeActionResponse>;
@@ -50,10 +109,42 @@ interface RawAndroidWebViewBridge {
   openApp?: (appName: string) => string;
   openYouTubeSearch?: (query: string) => string;
   openUrl?: (url: string) => string;
-  makeCall?: (phoneNumber: string) => string;
-  callContact?: (contactName: string) => string;
+  makeCall?: (phoneNumber: string, confirmed: boolean) => string;
+  callContact?: (contactName: string, confirmed: boolean) => string;
   findContact?: (contactName: string) => string;
-  openWhatsAppChat?: (phoneNumber: string, message: string) => string;
+  openWhatsAppChat?: (phoneNumber: string, message: string, useBusiness: boolean) => string;
+  playMusic?: (query: string, appName: string) => string;
+  controlMediaPlayback?: (command: string) => string;
+  playYouTubeVideo?: (query: string, autoSelectFirst: boolean) => string;
+  controlDeviceSetting?: (setting: string, action: string, value: number) => string;
+  inspectScreen?: (question: string, includeScreenshot: boolean) => string;
+  performScreenAction?: (action: string, targetText: string, inputText: string) => string;
+  searchWhatsAppChat?: (query: string, useBusiness: boolean) => string;
+  readVisibleWhatsAppChat?: (maxMessages: number) => string;
+  openWhatsAppGroupOrChat?: (chatName: string, useBusiness: boolean) => string;
+  setAlarmOrTimer?: (
+    kind: string,
+    hour: number,
+    minute: number,
+    seconds: number,
+    label: string,
+  ) => string;
+  manageFilesAndNotes?: (
+    operation: string,
+    query: string,
+    noteTitle: string,
+    content: string,
+  ) => string;
+  openPlayStoreApp?: (appNameOrQuery: string) => string;
+  runMultiStepAutomation?: (command: string, mode: string) => string;
+  stopAllAutomation?: () => string;
+  openAutomationControlCenter?: () => string;
+  startBackgroundAssistant?: (mode: string, showOverlay: boolean) => string;
+  stopBackgroundAssistant?: () => string;
+  getAutomationStatus?: () => string;
+  getAutomationHistory?: () => string;
+  clearAutomationHistory?: () => string;
+  setBlockedApps?: (packagesJson: string) => string;
   getUnityAdsState?: () => string;
   triggerRewardedAd?: (trigger: string) => string;
   reloadRewardedAd?: () => string;
@@ -77,7 +168,9 @@ interface RawCapacitorWindow {
 
 function safeParseBridgeJson(raw: string, fallbackAction: string): NativeActionResponse {
   try {
-    const parsed = JSON.parse(raw) as Partial<NativeActionResponse>;
+    const parsed = JSON.parse(raw) as Partial<NativeActionResponse> & {
+      data?: Record<string, unknown>;
+    };
     return {
       ok: Boolean(parsed.ok),
       message:
@@ -92,6 +185,7 @@ function safeParseBridgeJson(raw: string, fallbackAction: string): NativeActionR
       dispatched: typeof parsed.dispatched === 'boolean' ? parsed.dispatched : undefined,
       fallbackToWebPopup:
         typeof parsed.fallbackToWebPopup === 'boolean' ? parsed.fallbackToWebPopup : undefined,
+      data: parsed.data && typeof parsed.data === 'object' ? parsed.data : undefined,
     };
   } catch (err) {
     return {
@@ -136,17 +230,20 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
         }
         return safeParseBridgeJson(webViewBridge.openUrl(url), 'openUrl');
       },
-      async makeCall(phoneNumber: string) {
+      async makeCall(phoneNumber: string, confirmed = false) {
         if (!webViewBridge.makeCall) {
           return { ok: false, message: 'makeCall is not exposed by Android bridge.' };
         }
-        return safeParseBridgeJson(webViewBridge.makeCall(phoneNumber), 'makeCall');
+        return safeParseBridgeJson(webViewBridge.makeCall(phoneNumber, Boolean(confirmed)), 'makeCall');
       },
-      async callContact(contactName: string) {
+      async callContact(contactName: string, confirmed = false) {
         if (!webViewBridge.callContact) {
           return { ok: false, message: 'callContact is not exposed by Android bridge.' };
         }
-        return safeParseBridgeJson(webViewBridge.callContact(contactName), 'callContact');
+        return safeParseBridgeJson(
+          webViewBridge.callContact(contactName, Boolean(confirmed)),
+          'callContact',
+        );
       },
       async findContact(contactName: string) {
         if (!webViewBridge.findContact) {
@@ -154,15 +251,155 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
         }
         return safeParseBridgeJson(webViewBridge.findContact(contactName), 'findContact');
       },
-      async openWhatsAppChat(phoneNumber: string, message: string) {
+      async openWhatsAppChat(phoneNumber: string, message: string, useBusiness = false) {
         if (!webViewBridge.openWhatsAppChat) {
           return { ok: false, message: 'openWhatsAppChat is not exposed by Android bridge.' };
         }
         return safeParseBridgeJson(
-          webViewBridge.openWhatsAppChat(phoneNumber, message),
+          webViewBridge.openWhatsAppChat(phoneNumber, message, Boolean(useBusiness)),
           'openWhatsAppChat',
         );
       },
+      playMusic: webViewBridge.playMusic
+        ? async (query: string, appName = 'auto') =>
+            safeParseBridgeJson(webViewBridge.playMusic!(query, appName), 'playMusic')
+        : undefined,
+      controlMediaPlayback: webViewBridge.controlMediaPlayback
+        ? async (command: string) =>
+            safeParseBridgeJson(
+              webViewBridge.controlMediaPlayback!(command),
+              'controlMediaPlayback',
+            )
+        : undefined,
+      playYouTubeVideo: webViewBridge.playYouTubeVideo
+        ? async (query: string, autoSelectFirst = true) =>
+            safeParseBridgeJson(
+              webViewBridge.playYouTubeVideo!(query, Boolean(autoSelectFirst)),
+              'playYouTubeVideo',
+            )
+        : undefined,
+      controlDeviceSetting: webViewBridge.controlDeviceSetting
+        ? async (setting: string, action = 'get', value = -1) =>
+            safeParseBridgeJson(
+              webViewBridge.controlDeviceSetting!(
+                setting,
+                action,
+                typeof value === 'number' && Number.isFinite(value) ? value : -1,
+              ),
+              'controlDeviceSetting',
+            )
+        : undefined,
+      inspectScreen: webViewBridge.inspectScreen
+        ? async (question = '', includeScreenshot = false) =>
+            safeParseBridgeJson(
+              webViewBridge.inspectScreen!(question, Boolean(includeScreenshot)),
+              'inspectScreen',
+            )
+        : undefined,
+      performScreenAction: webViewBridge.performScreenAction
+        ? async (action: string, targetText = '', inputText = '') =>
+            safeParseBridgeJson(
+              webViewBridge.performScreenAction!(action, targetText, inputText),
+              'performScreenAction',
+            )
+        : undefined,
+      searchWhatsAppChat: webViewBridge.searchWhatsAppChat
+        ? async (query: string, useBusiness = false) =>
+            safeParseBridgeJson(
+              webViewBridge.searchWhatsAppChat!(query, Boolean(useBusiness)),
+              'searchWhatsAppChat',
+            )
+        : undefined,
+      readVisibleWhatsAppChat: webViewBridge.readVisibleWhatsAppChat
+        ? async (maxMessages = 10) =>
+            safeParseBridgeJson(
+              webViewBridge.readVisibleWhatsAppChat!(maxMessages),
+              'readVisibleWhatsAppChat',
+            )
+        : undefined,
+      openWhatsAppGroupOrChat: webViewBridge.openWhatsAppGroupOrChat
+        ? async (chatName: string, useBusiness = false) =>
+            safeParseBridgeJson(
+              webViewBridge.openWhatsAppGroupOrChat!(chatName, Boolean(useBusiness)),
+              'openWhatsAppGroupOrChat',
+            )
+        : undefined,
+      setAlarmOrTimer: webViewBridge.setAlarmOrTimer
+        ? async (kind: string, hour = -1, minute = -1, seconds = -1, label = '') =>
+            safeParseBridgeJson(
+              webViewBridge.setAlarmOrTimer!(kind, hour, minute, seconds, label),
+              'setAlarmOrTimer',
+            )
+        : undefined,
+      manageFilesAndNotes: webViewBridge.manageFilesAndNotes
+        ? async (operation: string, query = '', noteTitle = '', content = '') =>
+            safeParseBridgeJson(
+              webViewBridge.manageFilesAndNotes!(operation, query, noteTitle, content),
+              'manageFilesAndNotes',
+            )
+        : undefined,
+      openPlayStoreApp: webViewBridge.openPlayStoreApp
+        ? async (appNameOrQuery: string) =>
+            safeParseBridgeJson(webViewBridge.openPlayStoreApp!(appNameOrQuery), 'openPlayStoreApp')
+        : undefined,
+      runMultiStepAutomation: webViewBridge.runMultiStepAutomation
+        ? async (command: string, mode = 'normal') =>
+            safeParseBridgeJson(
+              webViewBridge.runMultiStepAutomation!(command, mode),
+              'runMultiStepAutomation',
+            )
+        : undefined,
+      stopAllAutomation: webViewBridge.stopAllAutomation
+        ? async () => safeParseBridgeJson(webViewBridge.stopAllAutomation!(), 'stopAllAutomation')
+        : undefined,
+      openAutomationControlCenter: webViewBridge.openAutomationControlCenter
+        ? async () =>
+            safeParseBridgeJson(
+              webViewBridge.openAutomationControlCenter!(),
+              'openAutomationControlCenter',
+            )
+        : undefined,
+      startBackgroundAssistant: webViewBridge.startBackgroundAssistant
+        ? async (mode = 'normal', showOverlay = true) =>
+            safeParseBridgeJson(
+              webViewBridge.startBackgroundAssistant!(mode, Boolean(showOverlay)),
+              'startBackgroundAssistant',
+            )
+        : undefined,
+      stopBackgroundAssistant: webViewBridge.stopBackgroundAssistant
+        ? async () =>
+            safeParseBridgeJson(webViewBridge.stopBackgroundAssistant!(), 'stopBackgroundAssistant')
+        : undefined,
+      getAutomationStatus: webViewBridge.getAutomationStatus
+        ? async () => {
+            try {
+              return JSON.parse(webViewBridge.getAutomationStatus!()) as AutomationRuntimeStatus;
+            } catch {
+              return null;
+            }
+          }
+        : undefined,
+      getAutomationHistory: webViewBridge.getAutomationHistory
+        ? async () => {
+            try {
+              const parsed = JSON.parse(webViewBridge.getAutomationHistory!());
+              return Array.isArray(parsed) ? (parsed as AutomationHistoryEntry[]) : [];
+            } catch {
+              return [];
+            }
+          }
+        : undefined,
+      clearAutomationHistory: webViewBridge.clearAutomationHistory
+        ? async () =>
+            safeParseBridgeJson(webViewBridge.clearAutomationHistory!(), 'clearAutomationHistory')
+        : undefined,
+      setBlockedApps: webViewBridge.setBlockedApps
+        ? async (packages: string[]) =>
+            safeParseBridgeJson(
+              webViewBridge.setBlockedApps!(JSON.stringify(packages)),
+              'setBlockedApps',
+            )
+        : undefined,
       getUnityAdsState: webViewBridge.getUnityAdsState
         ? async () => {
             try {
@@ -173,57 +410,41 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
           }
         : undefined,
       triggerRewardedAd: webViewBridge.triggerRewardedAd
-        ? async (trigger: AdTriggerType) => {
-            return safeParseBridgeJson(
-              webViewBridge.triggerRewardedAd!(trigger),
-              'triggerRewardedAd',
-            );
-          }
+        ? async (trigger: AdTriggerType) =>
+            safeParseBridgeJson(webViewBridge.triggerRewardedAd!(trigger), 'triggerRewardedAd')
         : undefined,
       reloadRewardedAd: webViewBridge.reloadRewardedAd
-        ? async () => {
-            return safeParseBridgeJson(webViewBridge.reloadRewardedAd!(), 'reloadRewardedAd');
-          }
+        ? async () =>
+            safeParseBridgeJson(webViewBridge.reloadRewardedAd!(), 'reloadRewardedAd')
         : undefined,
       launchSubscriptionPurchase: webViewBridge.launchSubscriptionPurchase
-        ? async (productId: string) => {
-            return safeParseBridgeJson(
+        ? async (productId: string) =>
+            safeParseBridgeJson(
               webViewBridge.launchSubscriptionPurchase!(productId),
               'launchSubscriptionPurchase',
-            );
-          }
+            )
         : undefined,
       queryActiveSubscriptions: webViewBridge.queryActiveSubscriptions
-        ? async () => {
-            return safeParseBridgeJson(
+        ? async () =>
+            safeParseBridgeJson(
               webViewBridge.queryActiveSubscriptions!(),
               'queryActiveSubscriptions',
-            );
-          }
+            )
         : undefined,
       copyToClipboard: webViewBridge.copyToClipboard
-        ? async (text: string) => {
-            return safeParseBridgeJson(
-              webViewBridge.copyToClipboard!(text),
-              'copyToClipboard',
-            );
-          }
+        ? async (text: string) =>
+            safeParseBridgeJson(webViewBridge.copyToClipboard!(text), 'copyToClipboard')
         : undefined,
       signInWithGoogleNative: webViewBridge.signInWithGoogleNative
-        ? async (webClientId: string) => {
-            return safeParseBridgeJson(
+        ? async (webClientId: string) =>
+            safeParseBridgeJson(
               webViewBridge.signInWithGoogleNative!(webClientId),
               'signInWithGoogleNative',
-            );
-          }
+            )
         : undefined,
       notifyAuthComplete: webViewBridge.notifyAuthComplete
-        ? async () => {
-            return safeParseBridgeJson(
-              webViewBridge.notifyAuthComplete!(),
-              'notifyAuthComplete',
-            );
-          }
+        ? async () =>
+            safeParseBridgeJson(webViewBridge.notifyAuthComplete!(), 'notifyAuthComplete')
         : undefined,
       getSecurityStatus: webViewBridge.getSecurityStatus
         ? async () => {

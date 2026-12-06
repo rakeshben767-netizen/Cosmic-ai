@@ -163,7 +163,6 @@ interface ServerWsMessage {
   type:
     | 'connected'
     | 'mode_updated'
-    | 'developer_verified'
     | 'session_resumption'
     | 'go_away'
     | 'disconnected'
@@ -187,7 +186,6 @@ interface ServerWsMessage {
   handle?: string | null;
   resumable?: boolean;
   timeLeft?: string;
-  developerVerified?: boolean;
   verified?: boolean;
   data?: string;
   mimeType?: string;
@@ -371,11 +369,15 @@ export function useCosmicLive() {
   const [mode, setMode] = useState<CosmicMode>('normal');
   const [cosmicState, setCosmicState] = useState<CosmicState>('IDLE');
   const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
-  const [isDeveloperVerified, setIsDeveloperVerified] = useState<boolean>(false);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
   const [features, setFeatures] = useState<CosmicFeaturesConfig>(() => getInitialFeatures());
   const [pendingWhatsAppDraft, setPendingWhatsAppDraft] =
     useState<PendingWhatsAppDraft | null>(null);
+  const [pendingActionConfirmation, setPendingActionConfirmation] =
+    useState<import('../types/cosmic.ts').PendingActionConfirmation | null>(null);
+  const [automationHistory, setAutomationHistory] =
+    useState<import('../types/cosmic.ts').AutomationHistoryEntry[]>([]);
+  const [automationStatus, setAutomationStatus] =
+    useState<import('../types/cosmic.ts').AutomationRuntimeStatus | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [micNotice, setMicNotice] = useState<string | null>(null);
   const [backendUrl, setBackendUrlState] = useState<string>(() => getInitialBackendUrl());
@@ -496,7 +498,6 @@ export function useCosmicLive() {
   const isMicMutedRef = useRef<boolean>(isMicMuted);
   const voiceOutputEnabledRef = useRef<boolean>(voiceOutputEnabled);
   const liveVoiceOutputEnabledRef = useRef<boolean>(liveVoiceOutputEnabled);
-  const isDeveloperVerifiedRef = useRef<boolean>(isDeveloperVerified);
   const featuresRef = useRef<CosmicFeaturesConfig>(features);
   const backendUrlRef = useRef<string>(backendUrl);
   const transcriptsRef = useRef<TranscriptEntry[]>(transcripts);
@@ -617,10 +618,6 @@ export function useCosmicLive() {
   useEffect(() => {
     liveVoiceOutputEnabledRef.current = liveVoiceOutputEnabled;
   }, [liveVoiceOutputEnabled]);
-
-  useEffect(() => {
-    isDeveloperVerifiedRef.current = isDeveloperVerified;
-  }, [isDeveloperVerified]);
 
   useEffect(() => {
     sessionDurationStateRef.current = sessionDurationState;
@@ -1754,9 +1751,6 @@ export function useCosmicLive() {
         }
         setErrorMessage(null);
         setCosmicState('LISTENING');
-        if (typeof msg.developerVerified === 'boolean') {
-          setIsDeveloperVerified(msg.developerVerified);
-        }
         setDiagnostics((prev) => ({
           ...prev,
           activeModel: msg.model || prev.activeModel,
@@ -1804,12 +1798,6 @@ export function useCosmicLive() {
         if (!msg.resumable && userWantsLiveRef.current) {
           setCosmicState('RECONNECTING');
         }
-        return;
-      }
-
-      if (msg.type === 'developer_verified') {
-        setIsDeveloperVerified(Boolean(msg.verified));
-        addLog('info', 'gemini', 'Developer session verified -> Respect Mode enabled.');
         return;
       }
 
@@ -1912,12 +1900,41 @@ export function useCosmicLive() {
           addLog('info', 'tool', `Tool call received: ${call.name}(${sanitizedArgsStr})`);
           const startedAt = Date.now();
 
+          if ((call.name === 'callContact' || call.name === 'makeCall') && safeArgs.confirmed !== true) {
+            const label =
+              typeof safeArgs.contactName === 'string' && safeArgs.contactName.trim()
+                ? safeArgs.contactName.trim()
+                : typeof safeArgs.phoneNumber === 'string'
+                  ? safeArgs.phoneNumber.trim()
+                  : 'Contact';
+            const pendingConf: import('../types/cosmic.ts').PendingActionConfirmation = {
+              id: `conf_${Date.now()}`,
+              toolName: call.name as SafeActionName,
+              title: `Confirm Call to ${label}`,
+              description: `Cosmic prepared a phone call request for ${label}. Tap Confirm to open the dialer / place the call.`,
+              args: safeArgs,
+              sensitiveCategory: 'call',
+              createdAt: Date.now(),
+            };
+            setPendingActionConfirmation(pendingConf);
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: {
+                ok: false,
+                requiresUserConfirmation: true,
+                message: `Asking the user for confirmation before calling ${label}. Wait for user confirmation.`,
+              },
+            });
+            continue;
+          }
+
           let result: Awaited<ReturnType<typeof executeSafeToolCall>>;
           try {
             result = await Promise.race([
-              executeSafeToolCall(call.name, safeArgs, bridge),
+              executeSafeToolCall(call.name, safeArgs, bridge, modeRef.current),
               new Promise<never>((_, reject) => {
-                window.setTimeout(() => reject(new Error(`Tool ${call.name} timed out.`)), 6000);
+                window.setTimeout(() => reject(new Error(`Tool ${call.name} timed out.`)), 8000);
               }),
             ]);
           } catch (toolErr) {
@@ -1939,6 +1956,9 @@ export function useCosmicLive() {
             setPendingWhatsAppDraft(result.pendingDraft);
           } else if (result.clearDraft) {
             setPendingWhatsAppDraft(null);
+          }
+          if (result.pendingConfirmation) {
+            setPendingActionConfirmation(result.pendingConfirmation);
           }
 
           setActionLogs((prev) => [result.logEntry, ...prev].slice(0, 30));
@@ -2572,7 +2592,6 @@ export function useCosmicLive() {
           message: trimmed,
           mode: activeModeAtSend,
           features: featuresRef.current,
-          developerVerified: isDeveloperVerifiedRef.current,
           recentResponses: recentCosmicOpeners,
           conversationMemory: buildUnifiedMemoryContextEntries(
             unifiedConversationsRef.current,
@@ -2587,7 +2606,6 @@ export function useCosmicLive() {
             ok?: boolean;
             reply?: string;
             mode?: CosmicMode;
-            developerVerified?: boolean;
             liveKnowledge?: LiveKnowledgeSearchResult | null;
             clientToolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
             error?: string;
@@ -2648,9 +2666,6 @@ export function useCosmicLive() {
           return;
         }
 
-        if (data.developerVerified) {
-          setIsDeveloperVerified(true);
-        }
         if (data.liveKnowledge) {
           setLiveKnowledge(data.liveKnowledge);
         }
@@ -2660,9 +2675,31 @@ export function useCosmicLive() {
         if (Array.isArray(data.clientToolCalls) && data.clientToolCalls.length > 0) {
           const bridge = getCosmicNativeBridge();
           for (const call of data.clientToolCalls) {
-            const toolRes = await executeSafeToolCall(call.name, call.args || {}, bridge);
+            const callArgs = call.args || {};
+            if ((call.name === 'callContact' || call.name === 'makeCall') && callArgs.confirmed !== true) {
+              const label =
+                typeof callArgs.contactName === 'string' && callArgs.contactName.trim()
+                  ? callArgs.contactName.trim()
+                  : typeof callArgs.phoneNumber === 'string'
+                    ? callArgs.phoneNumber.trim()
+                    : 'Contact';
+              setPendingActionConfirmation({
+                id: `conf_${Date.now()}`,
+                toolName: call.name as SafeActionName,
+                title: `Confirm Call to ${label}`,
+                description: `Cosmic prepared a phone call request for ${label}. Tap Confirm to open the dialer / place the call.`,
+                args: callArgs,
+                sensitiveCategory: 'call',
+                createdAt: Date.now(),
+              });
+              continue;
+            }
+            const toolRes = await executeSafeToolCall(call.name, callArgs, bridge, activeModeAtSend);
             if (toolRes.pendingDraft) setPendingWhatsAppDraft(toolRes.pendingDraft);
             else if (toolRes.clearDraft) setPendingWhatsAppDraft(null);
+            if (toolRes.pendingConfirmation) {
+              setPendingActionConfirmation(toolRes.pendingConfirmation);
+            }
             setActionLogs((prev) => [toolRes.logEntry, ...prev].slice(0, 30));
           }
         }
@@ -3331,7 +3368,7 @@ export function useCosmicLive() {
   const runManualSafeAction = useCallback(
     async (name: string, args: Record<string, unknown>) => {
       const bridge = getCosmicNativeBridge();
-      const { logEntry } = await executeSafeToolCall(name, args, bridge);
+      const { logEntry } = await executeSafeToolCall(name, args, bridge, modeRef.current);
       setActionLogs((prev) => [logEntry, ...prev].slice(0, 30));
       addLog(
         logEntry.ok ? 'info' : 'warn',
@@ -3509,43 +3546,109 @@ export function useCosmicLive() {
     addLog('info', 'tool', 'User cancelled pending WhatsApp draft.');
   }, [addLog]);
 
-  const verifyAdminAccess = useCallback(
-    async (passcode: string): Promise<{ ok: boolean; error?: string }> => {
-      const base = resolveHttpBaseUrl(backendUrlRef.current);
-      try {
-        const res = await fetch(`${base}/api/admin/verify`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ passcode }),
-        });
-        const { parsed: data, errorMessage: parseErr } = await safeParseJsonResponse<{
-          ok?: boolean;
-          token?: string;
-          error?: string;
-        }>(res, 'Admin Verify API');
-        if (!data) {
-          return { ok: false, error: parseErr || 'Admin verification returned invalid response.' };
-        }
-        if (res.ok && data.ok && data.token) {
-          setAdminToken(data.token);
-          setIsDeveloperVerified(true);
-          addLog('info', 'bridge', 'Protected developer/admin interface unlocked.');
-          return { ok: true };
-        }
-        return { ok: false, error: data.error || 'Invalid developer passcode.' };
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Unable to reach admin verification server.',
-        };
+  const confirmPendingAction = useCallback(async () => {
+    const pending = pendingActionConfirmation;
+    if (!pending) return;
+    setPendingActionConfirmation(null);
+    const bridge = getCosmicNativeBridge();
+    const res = await executeSafeToolCall(
+      pending.toolName,
+      { ...pending.args, confirmed: true },
+      bridge,
+      modeRef.current,
+    );
+    setActionLogs((prev) => [res.logEntry, ...prev].slice(0, 30));
+    addLog(
+      res.logEntry.ok ? 'info' : 'warn',
+      'tool',
+      `Confirmed action ${pending.toolName} -> ${res.logEntry.message}`,
+    );
+    if (wsRef.current?.readyState === WebSocket.OPEN && isSessionReadyRef.current) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'text',
+          text: `[System Action Result: User confirmed ${pending.toolName}. ${res.logEntry.message}]`,
+        }),
+      );
+    }
+  }, [addLog, pendingActionConfirmation]);
+
+  const dismissPendingAction = useCallback(() => {
+    setPendingActionConfirmation(null);
+    addLog('info', 'tool', 'User cancelled sensitive action confirmation.');
+  }, [addLog]);
+
+  const refreshAutomationData = useCallback(async () => {
+    const bridge = getCosmicNativeBridge();
+    if (!bridge) return;
+    const [status, history] = await Promise.all([
+      bridge.getAutomationStatus ? bridge.getAutomationStatus() : Promise.resolve(null),
+      bridge.getAutomationHistory ? bridge.getAutomationHistory() : Promise.resolve([]),
+    ]);
+    if (status) setAutomationStatus(status);
+    if (Array.isArray(history)) setAutomationHistory(history);
+  }, []);
+
+  const stopAllAutomation = useCallback(async () => {
+    const bridge = getCosmicNativeBridge();
+    if (!bridge?.stopAllAutomation) {
+      addLog('info', 'tool', 'Stopped active automation requests.');
+      return;
+    }
+    const res = await bridge.stopAllAutomation();
+    addLog(res.ok ? 'info' : 'warn', 'tool', res.message);
+    await refreshAutomationData();
+  }, [addLog, refreshAutomationData]);
+
+  const startBackgroundAssistant = useCallback(
+    async (showOverlay = true) => {
+      const bridge = getCosmicNativeBridge();
+      if (!bridge?.startBackgroundAssistant) {
+        return { ok: false, message: 'Background Assistant service requires the Android APK.' };
       }
+      const res = await bridge.startBackgroundAssistant(modeRef.current, showOverlay);
+      await refreshAutomationData();
+      return res;
     },
-    [addLog],
+    [refreshAutomationData],
   );
 
-  const logoutAdmin = useCallback(() => {
-    setAdminToken(null);
+  const stopBackgroundAssistant = useCallback(async () => {
+    const bridge = getCosmicNativeBridge();
+    if (!bridge?.stopBackgroundAssistant) {
+      return { ok: false, message: 'Background Assistant service requires the Android APK.' };
+    }
+    const res = await bridge.stopBackgroundAssistant();
+    await refreshAutomationData();
+    return res;
+  }, [refreshAutomationData]);
+
+  const openAutomationControlCenter = useCallback(async () => {
+    const bridge = getCosmicNativeBridge();
+    if (!bridge?.openAutomationControlCenter) {
+      return { ok: false, message: 'Native Compose Control Center requires the Android APK.' };
+    }
+    return bridge.openAutomationControlCenter();
   }, []);
+
+  const clearNativeAutomationHistory = useCallback(async () => {
+    const bridge = getCosmicNativeBridge();
+    if (bridge?.clearAutomationHistory) {
+      await bridge.clearAutomationHistory();
+      setAutomationHistory([]);
+    }
+  }, []);
+
+  const updateBlockedApps = useCallback(
+    async (packages: string[]) => {
+      const bridge = getCosmicNativeBridge();
+      if (bridge?.setBlockedApps) {
+        await bridge.setBlockedApps(packages);
+        await refreshAutomationData();
+      }
+    },
+    [refreshAutomationData],
+  );
 
   const verifyPlayPurchaseWithServer = useCallback(
     async (productId: string, purchaseToken: string) => {
@@ -4222,10 +4325,11 @@ export function useCosmicLive() {
     voiceOutputEnabled,
     liveVoiceOutputEnabled,
     isChatResponding,
-    isDeveloperVerified,
-    isAdminAuthenticated: Boolean(adminToken),
     features,
     pendingWhatsAppDraft,
+    pendingActionConfirmation,
+    automationHistory,
+    automationStatus,
     errorMessage,
     micNotice,
     backendUrl,
@@ -4308,8 +4412,15 @@ export function useCosmicLive() {
     clearLiveKnowledge: () => setLiveKnowledge(null),
     confirmWhatsAppDraft,
     dismissWhatsAppDraft,
-    verifyAdminAccess,
-    logoutAdmin,
+    confirmPendingAction,
+    dismissPendingAction,
+    refreshAutomationData,
+    stopAllAutomation,
+    startBackgroundAssistant,
+    stopBackgroundAssistant,
+    openAutomationControlCenter,
+    clearNativeAutomationHistory,
+    updateBlockedApps,
     refreshAdminDashboard,
     toggleUserBan,
     updateUserPlanByAdmin,

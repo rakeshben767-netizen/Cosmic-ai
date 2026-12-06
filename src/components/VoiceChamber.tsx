@@ -37,7 +37,6 @@ interface VoiceChamberProps {
   moodProfile: MoodVisualProfile;
   isMicMuted: boolean;
   voiceOutputEnabled: boolean;
-  isDeveloperVerified: boolean;
   pendingPowerOnUnlock: boolean;
   isLive: boolean;
   diagnostics: AudioDiagnosticsSnapshot;
@@ -78,7 +77,6 @@ export function VoiceChamber({
   moodProfile,
   isMicMuted,
   voiceOutputEnabled,
-  isDeveloperVerified,
   pendingPowerOnUnlock,
   isLive,
   diagnostics,
@@ -176,14 +174,6 @@ export function VoiceChamber({
             <span className="text-slate-400">
               {isBadmash ? 'Don Voice (Charon)' : 'Voice (Zephyr)'}
             </span>
-            {isDeveloperVerified && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-emerald-300" data-testid="respect-mode-label">
-                  Respect Mode
-                </span>
-              </>
-            )}
           </div>
 
           <div className="pointer-events-auto flex items-center gap-1.5">

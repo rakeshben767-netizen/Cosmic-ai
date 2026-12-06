@@ -110,7 +110,21 @@ export type SafeActionName =
   | 'callContact'
   | 'findContact'
   | 'draftWhatsAppMessage'
-  | 'sendWhatsAppMessage';
+  | 'sendWhatsAppMessage'
+  | 'playMusic'
+  | 'controlMediaPlayback'
+  | 'playYouTubeVideo'
+  | 'controlDeviceSetting'
+  | 'inspectScreen'
+  | 'performScreenAction'
+  | 'searchWhatsAppChat'
+  | 'readVisibleWhatsAppChat'
+  | 'openWhatsAppGroupOrChat'
+  | 'setAlarmOrTimer'
+  | 'manageFilesAndNotes'
+  | 'openPlayStoreApp'
+  | 'runMultiStepAutomation'
+  | 'stopAllAutomation';
 
 export type WhatsAppMessageState =
   | 'message_prepared'
@@ -130,6 +144,50 @@ export interface PendingWhatsAppDraft {
   message: string;
   state: 'message_prepared';
   createdAt: number;
+}
+
+export interface AutomationHistoryEntry {
+  id: string;
+  userCommand: string;
+  actionPerformed: string;
+  applicationUsed: string;
+  status: 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'PENDING_CONFIRMATION';
+  timestamp: number;
+  errorDetails?: string | null;
+}
+
+export interface PendingActionConfirmation {
+  id: string;
+  toolName: SafeActionName;
+  title: string;
+  description: string;
+  args: Record<string, unknown>;
+  sensitiveCategory: 'call' | 'whatsapp' | 'system' | 'file' | 'automation';
+  createdAt: number;
+}
+
+export interface PermissionStatusSnapshot {
+  accessibilityEnabled: boolean;
+  microphoneGranted: boolean;
+  contactsGranted: boolean;
+  notificationsGranted: boolean;
+  overlayGranted: boolean;
+  writeSettingsGranted: boolean;
+  batteryOptimizationIgnored: boolean;
+  mediaImagesGranted: boolean;
+  screenCaptureConsentActive: boolean;
+  callPhoneGranted: boolean;
+}
+
+export interface AutomationRuntimeStatus {
+  isAutomating: boolean;
+  backgroundServiceRunning: boolean;
+  overlayVisible: boolean;
+  micActive: boolean;
+  currentStepLabel: string | null;
+  currentAppPackage: string | null;
+  permissions: PermissionStatusSnapshot;
+  blockedApps: string[];
 }
 
 export type MessageType = 'TEXT' | 'VOICE' | 'AI_RESPONSE';

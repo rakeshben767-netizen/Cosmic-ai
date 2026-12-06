@@ -50,15 +50,13 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(constrainedPrompt, /Rap Battle Mode/i);
   });
 
-  it('supports verified developer Respect Mode and rolling anti-repetition context', () => {
-    const verifiedPrompt = buildCosmicSystemInstruction('badmash', {
-      developerVerified: true,
+  it('supports rolling anti-repetition context without any developer verification passcode gate', () => {
+    const prompt = buildCosmicSystemInstruction('badmash', {
       recentResponses: ['First crisp opener', 'Second smart comeback'],
     });
-    assert.match(verifiedPrompt, /DEVELOPER_VERIFIED/);
-    assert.match(verifiedPrompt, /RESPECT MODE/);
-    assert.match(verifiedPrompt, /First crisp opener/);
-    assert.match(verifiedPrompt, /Second smart comeback/);
+    assert.doesNotMatch(prompt, /DEVELOPER_VERIFIED|RESPECT MODE/i);
+    assert.match(prompt, /First crisp opener/);
+    assert.match(prompt, /Second smart comeback/);
   });
 
   it('enforces brutal Mumbai Tapori Don rules without polite support openers and supports persistent conversation memory', () => {
@@ -90,17 +88,19 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.doesNotMatch(badmashPrompt, /1147/);
   });
 
-  it('keeps normal mode a sweet simple Hindi girl AI completely free of Tapori slang and roast rules', () => {
+  it('keeps normal mode a sweet simple Hindi girl AI while giving identical A-Z phone control tools to both modes', () => {
     const normalPrompt = buildCosmicSystemInstruction('normal');
+    const badmashPrompt = buildCosmicSystemInstruction('badmash');
     assert.match(normalPrompt, /SWEET, SIMPLE HINDI GIRL AI/i);
     assert.match(normalPrompt, /female \(girl\) AI assistant/i);
     assert.match(normalPrompt, /ZERO TAPORI WORDS/i);
     assert.match(normalPrompt, /ACCURATE LISTENING, PHONETIC RECOVERY & FAST LOGICAL ANSWERS/i);
-    assert.match(buildCosmicSystemInstruction('badmash'), /ACCURATE LISTENING, PHONETIC RECOVERY & FAST LOGICAL ANSWERS/i);
+    assert.match(badmashPrompt, /ACCURATE LISTENING, PHONETIC RECOVERY & FAST LOGICAL ANSWERS/i);
+    assert.match(normalPrompt, /COMPLETE A-Z ANDROID PHONE CONTROL/i);
+    assert.match(badmashPrompt, /COMPLETE A-Z ANDROID PHONE CONTROL/i);
     assert.doesNotMatch(normalPrompt, /MUMBAI TAPORI & MARATHI SEMANTIC KNOWLEDGE BASE/i);
     assert.doesNotMatch(normalPrompt, /ROAST BATTLE ENGINE \(ENABLED\)/i);
     assert.doesNotMatch(normalPrompt, /BRUTAL MUMBAI TAPORI DON/i);
-    assert.match(normalPrompt, /openYouTubeSearch/);
     assert.match(COSMIC_BADMASH_ENTRANCE_CUE, /Purple Cosmic Ball/i);
     assert.doesNotMatch(COSMIC_BADMASH_ENTRANCE_CUE, /\bboss\b/i);
     const expectedTools = [
@@ -108,12 +108,26 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
       'openApp',
       'openWhatsApp',
       'openYouTubeSearch',
+      'playYouTubeVideo',
+      'playMusic',
+      'controlMediaPlayback',
       'openUrl',
       'findContact',
       'draftWhatsAppMessage',
       'sendWhatsAppMessage',
+      'searchWhatsAppChat',
+      'readVisibleWhatsAppChat',
+      'openWhatsAppGroupOrChat',
       'makeCall',
       'callContact',
+      'controlDeviceSetting',
+      'inspectScreen',
+      'performScreenAction',
+      'setAlarmOrTimer',
+      'manageFilesAndNotes',
+      'openPlayStoreApp',
+      'runMultiStepAutomation',
+      'stopAllAutomation',
     ];
     for (const toolName of expectedTools) {
       assert.ok(

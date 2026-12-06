@@ -54,6 +54,7 @@ interface SettingsFeaturesModalProps {
   onUpdateBackendUrl: (url: string) => boolean;
   onClearRecentSessions?: () => void;
   onReloadRewardedAd?: () => void;
+  onOpenAutomationHub?: () => void;
 }
 
 const OPTIONAL_FEATURE_ITEMS: Array<{
@@ -147,6 +148,7 @@ export function SettingsFeaturesModal({
   onUpdateBackendUrl,
   onClearRecentSessions,
   onReloadRewardedAd,
+  onOpenAutomationHub,
 }: SettingsFeaturesModalProps) {
   const [section, setSection] = useState<'features' | 'knowledge' | 'diagnostics'>('features');
   const [searchQuery, setSearchQuery] = useState('');
@@ -283,6 +285,18 @@ export function SettingsFeaturesModal({
                 <span className="text-slate-400">
                   Retries: <strong className="text-slate-100">{diagnostics.retryCount}</strong>
                 </span>
+                {onOpenAutomationHub && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAutomationHub();
+                    }}
+                    className="rounded-lg border border-sky-400/45 bg-sky-500/20 px-2.5 py-1 text-[11px] font-semibold text-sky-100 hover:bg-sky-500/30"
+                  >
+                    Open Phone Automation Hub
+                  </button>
+                )}
               </div>
 
               <div className="rounded-xl border border-white/10 bg-[#131726]/70 p-3">

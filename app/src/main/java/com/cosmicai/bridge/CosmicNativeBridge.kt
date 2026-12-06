@@ -1,162 +1,87 @@
 package com.cosmicai.bridge
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.ContactsContract
-import android.provider.Settings
 import android.webkit.JavascriptInterface
-import androidx.core.content.ContextCompat
 import com.cosmicai.ads.UnityAdsManager
 import com.cosmicai.app.BuildConfig
 import com.cosmicai.app.MainActivity
+import com.cosmicai.automation.ActionResult
+import com.cosmicai.automation.AppLaunchManager
+import com.cosmicai.automation.AutomationHistoryManager
+import com.cosmicai.automation.BackgroundAssistantService
+import com.cosmicai.automation.ContactManager
+import com.cosmicai.automation.DeviceSettingsManager
+import com.cosmicai.automation.MusicControlManager
+import com.cosmicai.automation.PhoneControlManager
+import com.cosmicai.automation.ScreenUnderstandingManager
+import com.cosmicai.automation.WhatsAppAutomationManager
 import com.cosmicai.billing.PlayBillingManager
 import com.cosmicai.security.CosmicSecurityGuard
+import com.cosmicai.ui.AutomationControlActivity
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * COSMIC AI — Safe Android Native Bridge
+ * COSMIC AI — Complete Native Android Phone Control & Safety Bridge
  */
 class CosmicNativeBridge(private val context: Context) {
 
-    private val allowlistedPackages = mapOf(
-        "whatsapp" to "com.whatsapp",
-        "youtube" to "com.google.android.youtube",
-        "instagram" to "com.instagram.android",
-        "spotify" to "com.spotify.music",
-        "google maps" to "com.google.android.apps.maps",
-        "maps" to "com.google.android.apps.maps",
-        "gmail" to "com.google.android.gm",
-        "telegram" to "org.telegram.messenger",
-        "chrome" to "com.android.chrome",
-        "google" to "com.google.android.googlequicksearchbox",
-        "calendar" to "com.google.android.calendar",
-        "gallery" to "com.google.android.apps.photos",
-        "photos" to "com.google.android.apps.photos",
-        "google photos" to "com.google.android.apps.photos",
-        "clock" to "com.google.android.deskclock",
-        "alarm" to "com.google.android.deskclock",
-        "timer" to "com.google.android.deskclock"
-    )
-
-    private fun jsonResult(
-        ok: Boolean,
-        message: String,
-        matches: List<Pair<String, String>>? = null,
-        extra: Map<String, Any?> = emptyMap()
+    private fun recordAndSerialize(
+        userCommand: String,
+        actionPerformed: String,
+        appUsed: String,
+        res: ActionResult
     ): String {
-        val obj = JSONObject()
-        obj.put("ok", ok)
-        obj.put("message", message)
-        for ((k, v) in extra) {
-            if (v != null) obj.put(k, v)
+        val status = when {
+            res.status == "confirmation_required" -> "PENDING_CONFIRMATION"
+            res.ok -> "SUCCESS"
+            else -> "FAILED"
         }
-        if (matches != null) {
-            val arr = JSONArray()
-            for ((name, phone) in matches) {
-                arr.put(JSONObject().apply {
-                    put("name", name)
-                    put("phoneNumber", phone)
-                })
-            }
-            obj.put("matches", arr)
-        }
-        return obj.toString()
+        AutomationHistoryManager.record(
+            context = context,
+            userCommand = userCommand,
+            actionPerformed = actionPerformed,
+            applicationUsed = res.target ?: appUsed,
+            status = status,
+            errorDetails = if (res.ok) null else res.message
+        )
+        return res.toJsonString()
     }
 
     @JavascriptInterface
-    fun openWhatsApp(): String = openApp("whatsapp")
+    fun openWhatsApp(): String {
+        val res = WhatsAppAutomationManager.openWhatsApp(context, preferBusiness = false)
+        return recordAndSerialize("Open WhatsApp", "Launch WhatsApp", "WhatsApp", res)
+    }
 
     @JavascriptInterface
     fun openApp(appName: String?): String {
-        val key = appName?.trim()?.lowercase() ?: ""
-        if (key == "settings") {
-            return try {
-                val intent = Intent(Settings.ACTION_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                jsonResult(true, "Opened Android Settings.")
-            } catch (e: Exception) {
-                jsonResult(false, "Unable to open Settings: ${e.message}")
-            }
-        }
-        if (key == "camera") {
-            val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            return try {
-                context.startActivity(intent)
-                jsonResult(true, "Opened Camera.")
-            } catch (e: Exception) {
-                jsonResult(false, "Unable to open Camera: ${e.message}")
-            }
-        }
-        val pkg = allowlistedPackages[key]
-            ?: return jsonResult(false, "App '$appName' is not in Cosmic AI's allowlist.")
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
-            ?: return jsonResult(false, "$appName is not installed on this device.")
-        return try {
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(launchIntent)
-            jsonResult(true, "Launched $appName.")
-        } catch (e: Exception) {
-            jsonResult(false, "Could not launch $appName: ${e.message}")
-        }
+        val name = appName?.trim().orEmpty()
+        val res = AppLaunchManager.openApp(context, name)
+        return recordAndSerialize("Open $name", "Launch application", name.ifBlank { "App Launcher" }, res)
     }
 
     @JavascriptInterface
     fun openYouTubeSearch(rawQuery: String?): String {
-        val query = rawQuery?.trim()?.replace(Regex("\\s+"), " ") ?: ""
-        if (query.isEmpty()) {
-            return jsonResult(false, "YouTube search query cannot be empty.")
+        val query = rawQuery?.trim().orEmpty()
+        val res = runBlocking {
+            MusicControlManager.playYouTubeVideo(context, query, autoSelectFirst = false)
         }
-        if (query.length > 160) {
-            return jsonResult(false, "YouTube search query is too long.")
-        }
+        return recordAndSerialize("Search YouTube: $query", "Open YouTube search", "YouTube", res)
+    }
 
-        val searchUrl = "https://www.youtube.com/results?search_query=${Uri.encode(query)}"
-        val searchUri = Uri.parse(searchUrl)
-
-        val ytAppIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
-            setPackage("com.google.android.youtube")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    @JavascriptInterface
+    fun playYouTubeVideo(rawQuery: String?, autoSelectFirst: Boolean): String {
+        val query = rawQuery?.trim().orEmpty()
+        val res = runBlocking {
+            MusicControlManager.playYouTubeVideo(context, query, autoSelectFirst)
         }
-        if (ytAppIntent.resolveActivity(context.packageManager) != null) {
-            return try {
-                context.startActivity(ytAppIntent)
-                jsonResult(
-                    ok = true,
-                    message = "Opened YouTube app search for \"$query\".",
-                    extra = mapOf("url" to searchUrl, "target" to "youtube_app")
-                )
-            } catch (e: Exception) {
-                jsonResult(false, "Failed to open YouTube search: ${e.message}")
-            }
-        }
-
-        val browserIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (browserIntent.resolveActivity(context.packageManager) != null) {
-            return try {
-                context.startActivity(browserIntent)
-                jsonResult(
-                    ok = true,
-                    message = "YouTube app unavailable; opened YouTube search in browser for \"$query\".",
-                    extra = mapOf("url" to searchUrl, "target" to "browser_fallback")
-                )
-            } catch (e: Exception) {
-                jsonResult(false, "Unable to open browser for YouTube search: ${e.message}")
-            }
-        }
-
-        return jsonResult(false, "Neither YouTube app nor a web browser could open \"$query\".")
+        return recordAndSerialize("Play YouTube: $query", "Search & play on YouTube", "YouTube", res)
     }
 
     @JavascriptInterface
@@ -165,192 +90,225 @@ class CosmicNativeBridge(private val context: Context) {
         val uri = try {
             Uri.parse(trimmed)
         } catch (_: Exception) {
-            return jsonResult(false, "Malformed URL.")
+            return ActionResult(ok = false, message = "Malformed URL.").toJsonString()
         }
         if (uri.scheme?.lowercase() != "https") {
-            return jsonResult(false, "Only HTTPS URLs are allowed.")
+            return ActionResult(ok = false, message = "Only HTTPS URLs are allowed.").toJsonString()
         }
         return try {
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            jsonResult(true, "Opened $trimmed.")
+            ActionResult(ok = true, message = "Opened $trimmed.").toJsonString()
         } catch (e: Exception) {
-            jsonResult(false, "Could not open URL: ${e.message}")
+            ActionResult(ok = false, message = "Could not open URL: ${e.message}").toJsonString()
         }
     }
 
     @JavascriptInterface
-    fun makeCall(rawPhone: String?): String {
-        val cleaned = rawPhone?.trim()?.replace(Regex("[\\s\\-().]"), "") ?: ""
-        if (!Regex("^\\+?[0-9]{7,15}$").matches(cleaned)) {
-            return jsonResult(false, "Invalid phone number format.")
-        }
-        return try {
-            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            jsonResult(true, "Opened phone dialer for $cleaned. Tap call to confirm.")
-        } catch (e: Exception) {
-            jsonResult(false, "Unable to open phone dialer: ${e.message}")
-        }
+    fun makeCall(rawPhone: String?, confirmed: Boolean): String {
+        val res = ContactManager.makeCall(context, rawPhone, confirmed)
+        return recordAndSerialize("Call ${rawPhone ?: ""}", "Initiate phone call", "Phone Dialer", res)
     }
 
-    private fun lookupContactsInternal(query: String): Pair<String?, List<Pair<String, String>>> {
-        val hasContactsPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CONTACTS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasContactsPerm) {
-            if (context is MainActivity) {
-                context.requestContactsPermissionOnDemand()
-            }
-            return "Contacts permission is required to search contacts. Please tap Allow on the permission prompt and try again." to emptyList()
-        }
-
-        val matches = mutableListOf<Pair<String, String>>()
-        val seenKeys = HashSet<String>()
-        val lowerQuery = query.lowercase()
-
-        val cursor = context.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER
-            ),
-            "LOWER(${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME}) LIKE ?",
-            arrayOf("%$lowerQuery%"),
-            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
-        )
-
-        cursor?.use {
-            val nameIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-            val numIdx = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-            while (it.moveToNext()) {
-                val name = it.getString(nameIdx)?.trim() ?: continue
-                val rawNum = it.getString(numIdx)?.trim() ?: continue
-                val cleanNum = rawNum.replace(Regex("[\\s\\-().]"), "")
-                if (!Regex("^\\+?[0-9]{7,15}$").matches(cleanNum)) continue
-                val dedupKey = "${name.lowercase()}::$cleanNum"
-                if (seenKeys.add(dedupKey)) {
-                    matches.add(name to cleanNum)
-                }
-            }
-        }
-
-        val exactMatches = matches.filter { it.first.equals(query, ignoreCase = true) }
-        val ranked = if (exactMatches.isNotEmpty()) exactMatches else matches
-        return null to ranked
+    @JavascriptInterface
+    fun callContact(contactName: String?, confirmed: Boolean): String {
+        val name = contactName?.trim().orEmpty()
+        val res = ContactManager.callContact(context, name, confirmed)
+        return recordAndSerialize("Call $name", "Lookup & call contact", "Contacts / Phone", res)
     }
 
     @JavascriptInterface
     fun findContact(contactName: String?): String {
-        val query = contactName?.trim() ?: ""
-        if (query.isEmpty()) {
-            return jsonResult(false, "Contact name is required.")
-        }
-
-        val (permErr, matches) = lookupContactsInternal(query)
-        if (permErr != null) {
-            return jsonResult(false, permErr, extra = mapOf("status" to "permission_required"))
-        }
-
-        return when {
-            matches.isEmpty() -> jsonResult(
-                ok = false,
-                message = "No contact found matching '$query'.",
-                extra = mapOf("status" to "not_found")
-            )
-            matches.size == 1 -> jsonResult(
-                ok = true,
-                message = "Found contact '${matches[0].first}'.",
-                matches = matches,
-                extra = mapOf("status" to "contact_resolved")
-            )
-            else -> jsonResult(
-                ok = false,
-                message = "Multiple contacts matched '$query'. Ask the user which one they mean.",
-                matches = matches.take(5),
-                extra = mapOf("status" to "multiple_matches")
-            )
-        }
+        return ContactManager.findContact(context, contactName).toJsonString()
     }
 
     @JavascriptInterface
-    fun openWhatsAppChat(rawPhone: String?, rawMessage: String?): String {
-        val cleaned = rawPhone?.trim()?.replace(Regex("[^0-9]"), "") ?: ""
-        if (cleaned.length < 7 || cleaned.length > 15) {
-            return jsonResult(false, "Invalid phone number for WhatsApp chat.")
-        }
-        val msg = rawMessage?.trim() ?: ""
-        val waUrl = if (msg.isNotEmpty()) {
-            "https://api.whatsapp.com/send?phone=$cleaned&text=${Uri.encode(msg)}"
-        } else {
-            "https://api.whatsapp.com/send?phone=$cleaned"
-        }
+    fun openWhatsAppChat(rawPhone: String?, rawMessage: String?, useBusiness: Boolean): String {
+        val res = WhatsAppAutomationManager.openWhatsAppChatWithPhone(context, rawPhone, rawMessage, useBusiness)
+        return recordAndSerialize(
+            "WhatsApp message",
+            "Open prepared WhatsApp chat",
+            if (useBusiness) "WhatsApp Business" else "WhatsApp",
+            res
+        )
+    }
 
-        val waPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
-        for (pkg in waPackages) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply {
-                setPackage(pkg)
+    @JavascriptInterface
+    fun searchWhatsAppChat(query: String?, useBusiness: Boolean): String {
+        val q = query?.trim().orEmpty()
+        val res = runBlocking { WhatsAppAutomationManager.searchWhatsAppChat(context, q, useBusiness) }
+        return recordAndSerialize("Search WhatsApp: $q", "Search WhatsApp chat", "WhatsApp", res)
+    }
+
+    @JavascriptInterface
+    fun readVisibleWhatsAppChat(maxMessages: Int): String {
+        val res = WhatsAppAutomationManager.readVisibleChat(context, maxMessages)
+        return recordAndSerialize("Read WhatsApp chat", "Read visible conversation", "WhatsApp", res)
+    }
+
+    @JavascriptInterface
+    fun openWhatsAppGroupOrChat(chatName: String?, useBusiness: Boolean): String {
+        val name = chatName?.trim().orEmpty()
+        val res = runBlocking { WhatsAppAutomationManager.openGroupOrChat(context, name, useBusiness) }
+        return recordAndSerialize("Open WhatsApp chat: $name", "Open WhatsApp group/chat", "WhatsApp", res)
+    }
+
+    @JavascriptInterface
+    fun playMusic(query: String?, appName: String?): String {
+        val q = query?.trim().orEmpty()
+        val app = appName?.trim().orEmpty().ifBlank { "auto" }
+        val res = runBlocking { MusicControlManager.playMusic(context, q, app) }
+        return recordAndSerialize("Play music: $q ($app)", "Music search & playback", app, res)
+    }
+
+    @JavascriptInterface
+    fun controlMediaPlayback(command: String?): String {
+        val cmd = command?.trim().orEmpty()
+        val res = MusicControlManager.controlPlayback(context, cmd)
+        return recordAndSerialize("Media $cmd", "Media session control", "AudioManager", res)
+    }
+
+    @JavascriptInterface
+    fun controlDeviceSetting(setting: String?, action: String?, value: Int): String {
+        val s = setting?.trim().orEmpty()
+        val a = action?.trim().orEmpty().ifBlank { "get" }
+        val res = DeviceSettingsManager.handleSetting(context, s, a, value)
+        return recordAndSerialize("Setting $s ($a)", "Device control: $s $a", "Android System", res)
+    }
+
+    @JavascriptInterface
+    fun inspectScreen(question: String?, includeScreenshot: Boolean): String {
+        val q = question?.trim().orEmpty()
+        val res = runBlocking { ScreenUnderstandingManager.inspectScreen(context, q, includeScreenshot) }
+        return recordAndSerialize("Inspect screen: $q", "AI screen inspection", "Accessibility", res)
+    }
+
+    @JavascriptInterface
+    fun performScreenAction(action: String?, targetText: String?, inputText: String?): String {
+        val a = action?.trim().orEmpty()
+        val t = targetText?.trim().orEmpty()
+        val i = inputText ?: ""
+        val res = runBlocking { ScreenUnderstandingManager.performScreenAction(context, a, t, i) }
+        return recordAndSerialize("Screen $a $t", "UI interaction: $a", "Accessibility", res)
+    }
+
+    @JavascriptInterface
+    fun setAlarmOrTimer(kind: String?, hour: Int, minute: Int, seconds: Int, label: String?): String {
+        val res = PhoneControlManager.setAlarmOrTimer(
+            context,
+            kind ?: "alarm",
+            hour,
+            minute,
+            seconds,
+            label ?: "COSMIC AI"
+        )
+        return recordAndSerialize("Set ${kind ?: "alarm"}", "Alarm/Timer setup", "Clock", res)
+    }
+
+    @JavascriptInterface
+    fun manageFilesAndNotes(operation: String?, query: String?, noteTitle: String?, content: String?): String {
+        val op = operation?.trim().orEmpty()
+        val res = PhoneControlManager.manageFilesAndNotes(
+            context,
+            op,
+            query.orEmpty(),
+            noteTitle.orEmpty(),
+            content.orEmpty()
+        )
+        return recordAndSerialize("Files/Notes: $op", "Manage files & notes", "Storage / Notes", res)
+    }
+
+    @JavascriptInterface
+    fun openPlayStoreApp(appNameOrQuery: String?): String {
+        val q = appNameOrQuery?.trim().orEmpty()
+        val res = AppLaunchManager.openPlayStoreApp(context, q)
+        return recordAndSerialize("Open Play Store: $q", "Open Play Store listing", "Google Play Store", res)
+    }
+
+    @JavascriptInterface
+    fun runMultiStepAutomation(command: String?, mode: String?): String {
+        val cmd = command?.trim().orEmpty()
+        val m = if (mode == "badmash") "badmash" else "normal"
+        val res = runBlocking { PhoneControlManager.runMultiStepAutomation(context, cmd, m) }
+        return res.toJsonString()
+    }
+
+    @JavascriptInterface
+    fun stopAllAutomation(): String {
+        return PhoneControlManager.stopAllAutomation(context).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun openAutomationControlCenter(): String {
+        return try {
+            val intent = Intent(context, AutomationControlActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (intent.resolveActivity(context.packageManager) != null) {
-                try {
-                    context.startActivity(intent)
-                    return jsonResult(
-                        ok = true,
-                        message = "Opened WhatsApp chat with prepared message ready to send.",
-                        extra = mapOf("state" to "whatsapp_opened")
-                    )
-                } catch (_: Exception) {
-                    // try next candidate
-                }
-            }
-        }
-
-        val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return try {
-            context.startActivity(fallbackIntent)
-            jsonResult(
-                ok = true,
-                message = "Opened WhatsApp chat link with prepared message ready to send.",
-                extra = mapOf("state" to "whatsapp_opened")
-            )
+            context.startActivity(intent)
+            ActionResult(ok = true, message = "Opened COSMIC Native Control Center.").toJsonString()
         } catch (e: Exception) {
-            jsonResult(
-                ok = false,
-                message = "WhatsApp could not be opened on this device: ${e.message}",
-                extra = mapOf("state" to "message_prepared")
-            )
+            ActionResult(ok = false, message = "Unable to open Control Center: ${e.message}").toJsonString()
         }
     }
 
     @JavascriptInterface
-    fun callContact(contactName: String?): String {
-        val query = contactName?.trim() ?: ""
-        if (query.isEmpty()) {
-            return jsonResult(false, "Contact name is required.")
-        }
-
-        val (permErr, matches) = lookupContactsInternal(query)
-        if (permErr != null) {
-            return jsonResult(false, permErr)
-        }
-
-        return when {
-            matches.isEmpty() -> jsonResult(false, "No contact found matching '$query'.")
-            matches.size == 1 -> makeCall(matches[0].second)
-            else -> jsonResult(
-                false,
-                "Multiple contacts matched '$query'. Ask the user which one to call.",
-                matches.take(5)
+    fun startBackgroundAssistant(mode: String?, showOverlay: Boolean): String {
+        return try {
+            BackgroundAssistantService.start(
+                context,
+                mode = if (mode == "badmash") "badmash" else "normal",
+                showOverlay = showOverlay
             )
+            ActionResult(
+                ok = true,
+                message = "COSMIC Background Assistant started with persistent STOP notification."
+            ).toJsonString()
+        } catch (e: Exception) {
+            ActionResult(ok = false, message = "Could not start background assistant: ${e.message}").toJsonString()
         }
+    }
+
+    @JavascriptInterface
+    fun stopBackgroundAssistant(): String {
+        BackgroundAssistantService.stopAll(context)
+        return ActionResult(ok = true, message = "Stopped COSMIC Background Assistant.").toJsonString()
+    }
+
+    @JavascriptInterface
+    fun getAutomationStatus(): String {
+        return PhoneControlManager.refreshStatusSnapshot(context).toJson().toString()
+    }
+
+    @JavascriptInterface
+    fun getAutomationHistory(): String {
+        return AutomationHistoryManager.getHistoryJsonString(context)
+    }
+
+    @JavascriptInterface
+    fun clearAutomationHistory(): String {
+        return AutomationHistoryManager.clearHistory(context).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun setBlockedApps(packagesJson: String?): String {
+        val list = try {
+            val arr = JSONArray(packagesJson ?: "[]")
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val merged = AutomationHistoryManager.setBlockedApps(context, list)
+        return ActionResult(
+            ok = true,
+            message = "Updated blocked sensitive apps (${merged.size} total protected).",
+            data = JSONObject().put("blockedApps", JSONArray(merged))
+        ).toJsonString()
     }
 
     @JavascriptInterface
@@ -366,36 +324,36 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun triggerRewardedAd(trigger: String?): String {
         if (BuildConfig.IS_ADMIN_APP) {
-            return jsonResult(false, "Ads disabled in Admin edition.")
+            return ActionResult(ok = false, message = "Ads disabled in Admin edition.").toJsonString()
         }
         if (CosmicSecurityGuard.isCompromised(context)) {
-            return jsonResult(false, "Security integrity check failed.")
+            return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
         }
         val cleanTrigger = when (trigger?.trim()) {
             "app_load", "power_on", "interval_4m", "interval_3m" -> trigger.trim()
             else -> "interval_4m"
         }
         UnityAdsManager.requestOrShowRewarded(cleanTrigger)
-        return jsonResult(
-            ok = true,
-            message = "Rewarded ad trigger '$cleanTrigger' dispatched.",
-            extra = mapOf("trigger" to cleanTrigger)
-        )
+        return JSONObject()
+            .put("ok", true)
+            .put("message", "Rewarded ad trigger '$cleanTrigger' dispatched.")
+            .put("trigger", cleanTrigger)
+            .toString()
     }
 
     @JavascriptInterface
     fun reloadRewardedAd(): String {
         if (BuildConfig.IS_ADMIN_APP) {
-            return jsonResult(false, "Ads disabled in Admin edition.")
+            return ActionResult(ok = false, message = "Ads disabled in Admin edition.").toJsonString()
         }
         UnityAdsManager.loadRewarded()
-        return jsonResult(true, "Rewarded ad reload requested.")
+        return ActionResult(ok = true, message = "Rewarded ad reload requested.").toJsonString()
     }
 
     @JavascriptInterface
     fun launchSubscriptionPurchase(productId: String?): String {
         if (CosmicSecurityGuard.isCompromised(context)) {
-            return jsonResult(false, "Security integrity check failed. Billing is unavailable.")
+            return ActionResult(ok = false, message = "Security integrity check failed. Billing is unavailable.").toJsonString()
         }
         val id = productId?.trim() ?: ""
         return PlayBillingManager.launchSubscriptionPurchase(id).toString()
@@ -404,7 +362,7 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun queryActiveSubscriptions(): String {
         if (CosmicSecurityGuard.isCompromised(context)) {
-            return jsonResult(false, "Security integrity check failed.")
+            return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
         }
         return PlayBillingManager.requestActiveSubscriptionsCheck().toString()
     }
@@ -414,33 +372,33 @@ class CosmicNativeBridge(private val context: Context) {
         val text = rawText ?: ""
         return try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                ?: return jsonResult(false, "Clipboard service unavailable.")
+                ?: return ActionResult(ok = false, message = "Clipboard service unavailable.").toJsonString()
             clipboard.setPrimaryClip(ClipData.newPlainText("COSMIC AI", text))
-            jsonResult(true, "Copied to clipboard.")
+            ActionResult(ok = true, message = "Copied to clipboard.").toJsonString()
         } catch (e: Exception) {
-            jsonResult(false, "Failed to copy text: ${e.message}")
+            ActionResult(ok = false, message = "Failed to copy text: ${e.message}").toJsonString()
         }
     }
 
     @JavascriptInterface
     fun signInWithGoogleNative(webClientId: String?): String {
         val activity = context as? MainActivity
-            ?: return jsonResult(
-                ok = false,
-                message = "Native activity context unavailable.",
-                extra = mapOf("fallbackToWebPopup" to true)
-            )
+            ?: return JSONObject()
+                .put("ok", false)
+                .put("message", "Native activity context unavailable.")
+                .put("fallbackToWebPopup", true)
+                .toString()
         activity.startNativeGoogleSignIn(webClientId)
-        return jsonResult(
-            ok = true,
-            message = "Native Google account picker launched.",
-            extra = mapOf("dispatched" to true)
-        )
+        return JSONObject()
+            .put("ok", true)
+            .put("message", "Native Google account picker launched.")
+            .put("dispatched", true)
+            .toString()
     }
 
     @JavascriptInterface
     fun notifyAuthComplete(): String {
         (context as? MainActivity)?.dismissAuthPopup()
-        return jsonResult(true, "Auth popup closed cleanly.")
+        return ActionResult(ok = true, message = "Auth popup closed cleanly.").toJsonString()
     }
 }

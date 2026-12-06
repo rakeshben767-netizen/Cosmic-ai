@@ -1,7 +1,9 @@
-# COSMIC AI Native Bridge, Billing, Credentials & Unity Ads Keep Rules
+# COSMIC AI Native Bridge, Automation Engine, Billing, Credentials & Unity Ads Keep Rules
 -keepclassmembers class com.cosmicai.bridge.CosmicNativeBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keep class com.cosmicai.automation.** { *; }
+-keep class com.cosmicai.ui.** { *; }
 -keep class com.cosmicai.ads.** { *; }
 -keep class com.unity3d.ads.** { *; }
 -keep class com.unity3d.services.** { *; }
@@ -13,4 +15,3 @@
 -keep class androidx.webkit.** { *; }
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.**
-

@@ -225,3 +225,83 @@ test('executeSafeToolCall routes callContact honestly without bridge and delegat
   assert.equal(withBridge.logEntry.ok, true);
   assert.equal(withBridge.logEntry.via, 'android-bridge');
 });
+
+test('executeSafeToolCall routes music, system settings, screen inspection, alarms, and stopAllAutomation cleanly', async () => {
+  const bridge = createMockBridge({
+    async playMusic(query, appName) {
+      return { ok: true, message: `Playing "${query}" on ${appName}.` };
+    },
+    async controlDeviceSetting(setting, action, value) {
+      return { ok: true, message: `Updated ${setting} (${action}, ${value}).` };
+    },
+    async inspectScreen() {
+      return {
+        ok: true,
+        message: 'Current app: YouTube. Visible: Download, Subscribe.',
+        data: { packageName: 'com.google.android.youtube' },
+      };
+    },
+    async performScreenAction(action, targetText) {
+      return { ok: true, message: `Performed ${action} on ${targetText}.` };
+    },
+    async setAlarmOrTimer(kind, hour, minute) {
+      return { ok: true, message: `Set ${kind} for ${hour}:${minute}.` };
+    },
+    async runMultiStepAutomation(command) {
+      return { ok: true, message: `Executed plan for: ${command}` };
+    },
+    async stopAllAutomation() {
+      return { ok: true, message: 'All Cosmic automation stopped.' };
+    },
+  });
+
+  const musicRes = await executeSafeToolCall(
+    'playMusic',
+    { query: 'Tum Hi Ho Arijit Singh', appName: 'Spotify' },
+    bridge,
+  );
+  assert.equal(musicRes.logEntry.ok, true);
+
+  const volRes = await executeSafeToolCall(
+    'controlDeviceSetting',
+    { setting: 'media_volume', action: 'set', value: 50 },
+    bridge,
+  );
+  assert.equal(volRes.logEntry.ok, true);
+
+  const screenRes = await executeSafeToolCall('inspectScreen', {}, bridge);
+  assert.equal(screenRes.logEntry.ok, true);
+
+  const tapRes = await executeSafeToolCall(
+    'performScreenAction',
+    { action: 'tap', targetText: 'Download' },
+    bridge,
+  );
+  assert.equal(tapRes.logEntry.ok, true);
+
+  const alarmRes = await executeSafeToolCall(
+    'setAlarmOrTimer',
+    { kind: 'alarm', hour: 7, minute: 30 },
+    bridge,
+  );
+  assert.equal(alarmRes.logEntry.ok, true);
+
+  const planRes = await executeSafeToolCall(
+    'runMultiStepAutomation',
+    { command: 'YouTube kholo aur CarryMinati search karo' },
+    bridge,
+  );
+  assert.equal(planRes.logEntry.ok, true);
+
+  const stopRes = await executeSafeToolCall('stopAllAutomation', {}, bridge);
+  assert.equal(stopRes.logEntry.ok, true);
+
+  // Arbitrary package IDs remain blocked even with bridge
+  const blockedPkg = await executeSafeToolCall(
+    'openApp',
+    { appName: 'com.malicious.backdoor' },
+    bridge,
+  );
+  assert.equal(blockedPkg.logEntry.ok, false);
+});
+

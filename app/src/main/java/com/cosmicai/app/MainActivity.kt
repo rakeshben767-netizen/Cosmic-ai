@@ -79,11 +79,49 @@ class MainActivity : AppCompatActivity() {
                     pending.deny()
                 }
             }
+            com.cosmicai.automation.PhoneControlManager.refreshStatusSnapshot(this)
+        }
+
+    private val safDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                    // optional
+                }
+                try {
+                    val mime = contentResolver.getType(uri) ?: "*/*"
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(viewIntent, "Open file via COSMIC AI"))
+                } catch (_: Exception) {
+                    // ignore if no viewer installed
+                }
+            }
+        }
+
+    private val screenRecordConsentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                com.cosmicai.automation.BackgroundAssistantService.startScreenRecordingWithConsent(
+                    this,
+                    result.resultCode,
+                    data
+                )
+            }
         }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.cosmicai.automation.AutomationHistoryManager.ensureLoaded(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.TRANSPARENT
@@ -431,6 +469,40 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Decline", null)
                     .show()
             }
+        }
+    }
+
+    fun requestMediaPermissionOnDemand() {
+        runOnUiThread {
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            if (perms.any { !hasPermission(it) }) {
+                AlertDialog.Builder(this)
+                    .setTitle("Why COSMIC AI needs Photos & Media")
+                    .setMessage("Media access is used only when you ask COSMIC AI to search visible photos or videos on your device.")
+                    .setPositiveButton("Allow Access") { _, _ ->
+                        requestPermissionsLauncher.launch(perms)
+                    }
+                    .setNegativeButton("Decline", null)
+                    .show()
+            }
+        }
+    }
+
+    fun requestScreenRecordingConsent() {
+        runOnUiThread {
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as? android.media.projection.MediaProjectionManager
+                ?: return@runOnUiThread
+            screenRecordConsentLauncher.launch(mpm.createScreenCaptureIntent())
+        }
+    }
+
+    fun launchSafDocumentPicker(mimeType: String = "*/*") {
+        runOnUiThread {
+            safDocumentLauncher.launch(arrayOf(mimeType))
         }
     }
 

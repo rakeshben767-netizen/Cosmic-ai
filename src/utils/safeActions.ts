@@ -1,5 +1,6 @@
 import type {
   ActionLogEntry,
+  PendingActionConfirmation,
   PendingWhatsAppDraft,
   SafeActionName,
 } from '../types/cosmic.ts';
@@ -116,11 +117,73 @@ export const ALLOWLISTED_APPS: AllowlistedAppSpec[] = [
     webUrl: null,
     requiresNativeBridge: true,
   },
+  {
+    id: 'whatsapp_business',
+    displayName: 'WhatsApp Business',
+    aliases: ['whatsapp business', 'wa business'],
+    androidPackage: 'com.whatsapp.w4b',
+    webUrl: 'https://wa.me/',
+  },
+  {
+    id: 'youtube_music',
+    displayName: 'YouTube Music',
+    aliases: ['youtube music', 'yt music'],
+    androidPackage: 'com.google.android.apps.youtube.music',
+    webUrl: 'https://music.youtube.com',
+  },
+  {
+    id: 'jiosaavn',
+    displayName: 'JioSaavn',
+    aliases: ['jiosaavn', 'saavn', 'jio saavn'],
+    androidPackage: 'com.jio.media.jiobeats',
+    webUrl: 'https://www.jiosaavn.com',
+  },
+  {
+    id: 'apple_music',
+    displayName: 'Apple Music',
+    aliases: ['apple music'],
+    androidPackage: 'com.apple.android.music',
+    webUrl: 'https://music.apple.com',
+  },
+  {
+    id: 'wynk',
+    displayName: 'Wynk Music',
+    aliases: ['wynk', 'wynk music'],
+    androidPackage: 'com.bsbportal.music',
+    webUrl: 'https://wynk.in',
+  },
+  {
+    id: 'play_store',
+    displayName: 'Play Store',
+    aliases: ['play store', 'google play', 'google play store'],
+    androidPackage: 'com.android.vending',
+    webUrl: 'https://play.google.com/store',
+  },
+  {
+    id: 'files',
+    displayName: 'Files',
+    aliases: ['files', 'file manager', 'my files'],
+    androidPackage: 'com.google.android.documentsui',
+    webUrl: null,
+    requiresNativeBridge: true,
+  },
+  {
+    id: 'phone',
+    displayName: 'Phone',
+    aliases: ['phone', 'dialer'],
+    androidPackage: 'com.google.android.dialer',
+    webUrl: null,
+    requiresNativeBridge: true,
+  },
 ];
 
 export type AppResolutionResult =
   | { allowed: true; app: AllowlistedAppSpec }
   | { allowed: false; reason: string };
+
+export function isReverseDomainPackageName(value: string): boolean {
+  return /^[a-z0-9_]+\.[a-z0-9_]+\.[a-z0-9_.]+$/i.test(value.trim());
+}
 
 export function resolveAppTarget(rawAppName: string): AppResolutionResult {
   if (!rawAppName || typeof rawAppName !== 'string') {
@@ -130,7 +193,7 @@ export function resolveAppTarget(rawAppName: string): AppResolutionResult {
   if (!normalized) {
     return { allowed: false, reason: 'Application name is empty.' };
   }
-  if (/^[a-z0-9_]+\.[a-z0-9_]+\.[a-z0-9_.]+$/i.test(normalized)) {
+  if (isReverseDomainPackageName(normalized)) {
     return {
       allowed: false,
       reason: 'Arbitrary package names are not permitted. Use a standard application name.',
@@ -278,11 +341,13 @@ export async function executeSafeToolCall(
   name: string,
   args: Record<string, unknown>,
   bridge: CosmicNativeBridge | null,
+  activeMode: 'normal' | 'badmash' = 'normal',
 ): Promise<{
   response: Record<string, unknown>;
   logEntry: ActionLogEntry;
   pendingDraft?: PendingWhatsAppDraft | null;
   clearDraft?: boolean;
+  pendingConfirmation?: PendingActionConfirmation | null;
 }> {
   const timestamp = Date.now();
   const id = `act_${timestamp}_${Math.random().toString(36).slice(2, 7)}`;
@@ -294,7 +359,11 @@ export async function executeSafeToolCall(
     via: ActionLogEntry['via'],
     extra: Record<string, unknown> = {},
     fallbackUrl?: string,
-    draftControl?: { pendingDraft?: PendingWhatsAppDraft | null; clearDraft?: boolean },
+    draftControl?: {
+      pendingDraft?: PendingWhatsAppDraft | null;
+      clearDraft?: boolean;
+      pendingConfirmation?: PendingActionConfirmation | null;
+    },
   ) => ({
     response: { ok, message, via, ...extra },
     logEntry: {
@@ -309,6 +378,7 @@ export async function executeSafeToolCall(
     },
     pendingDraft: draftControl?.pendingDraft,
     clearDraft: draftControl?.clearDraft,
+    pendingConfirmation: draftControl?.pendingConfirmation,
   });
 
   if (name === 'openWhatsApp') {
@@ -331,9 +401,15 @@ export async function executeSafeToolCall(
   }
 
   if (name === 'openApp') {
-    const appName = typeof args.appName === 'string' ? args.appName : '';
+    const appName = typeof args.appName === 'string' ? args.appName.trim() : '';
     const resolved = resolveAppTarget(appName);
     if (!resolved.allowed) {
+      if (bridge && appName && !isReverseDomainPackageName(appName)) {
+        const dynRes = await bridge.openApp(appName);
+        return makeResult('openApp', dynRes.ok, dynRes.message, 'android-bridge', {
+          appName,
+        });
+      }
       return makeResult('openApp', false, resolved.reason, 'validation');
     }
 
@@ -740,25 +816,352 @@ export async function executeSafeToolCall(
       );
     }
 
-    const chatRes = await bridge.openWhatsAppChat(matched.phoneNumber, message);
+    const useBusiness = args.useBusiness === true;
+    const chatRes = await bridge.openWhatsAppChat(matched.phoneNumber, message, useBusiness);
     return makeResult(
       'sendWhatsAppMessage',
       chatRes.ok,
-      chatRes.ok
-        ? `Opened WhatsApp chat for "${matched.name}" with the prepared message ready to send.`
-        : chatRes.message,
+      chatRes.message,
       'android-bridge',
       {
         contactName: matched.name,
-        state: chatRes.ok ? 'whatsapp_opened' : 'message_prepared',
+        state: chatRes.state ?? (chatRes.ok ? 'whatsapp_opened' : 'message_prepared'),
         messagePrepared: true,
         whatsappOpened: chatRes.ok,
-        messageSent: false,
-        messageDelivered: false,
+        messageSent: chatRes.state === 'message_sent' || chatRes.state === 'message_delivered',
+        messageDelivered: chatRes.state === 'message_delivered',
       },
       undefined,
       chatRes.ok ? { clearDraft: true } : undefined,
     );
+  }
+
+  if (name === 'playYouTubeVideo') {
+    const rawQuery = typeof args.query === 'string' ? args.query : '';
+    const autoSelectFirst = args.autoSelectFirst !== false;
+    const validated = buildYouTubeSearchUrl(rawQuery);
+    if (!validated.valid) {
+      return makeResult('playYouTubeVideo', false, validated.reason, 'validation');
+    }
+    if (bridge?.playYouTubeVideo) {
+      const res = await bridge.playYouTubeVideo(validated.query, autoSelectFirst);
+      return makeResult('playYouTubeVideo', res.ok, res.message, 'android-bridge', {
+        query: validated.query,
+        url: res.url ?? validated.url,
+        target: res.target ?? 'youtube_app',
+      });
+    }
+    if (bridge) {
+      const res = await bridge.openYouTubeSearch(validated.query);
+      return makeResult('playYouTubeVideo', res.ok, res.message, 'android-bridge', {
+        query: validated.query,
+        url: res.url ?? validated.url,
+      });
+    }
+    const triggered = triggerBrowserLink(validated.url, true);
+    return makeResult(
+      'playYouTubeVideo',
+      triggered,
+      triggered
+        ? `Opened YouTube search for "${validated.query}".`
+        : `Could not open YouTube for "${validated.query}".`,
+      'browser',
+      { query: validated.query, url: validated.url },
+      validated.url,
+    );
+  }
+
+  if (name === 'playMusic') {
+    const rawQuery = typeof args.query === 'string' ? args.query.trim() : '';
+    const appName = typeof args.appName === 'string' ? args.appName.trim() : 'auto';
+    if (!rawQuery) {
+      return makeResult('playMusic', false, 'Song, artist, or genre query is required.', 'validation');
+    }
+    if (bridge?.playMusic) {
+      const res = await bridge.playMusic(rawQuery, appName || 'auto');
+      return makeResult('playMusic', res.ok, res.message, 'android-bridge', {
+        query: rawQuery,
+        appName,
+        ...(res.data || {}),
+      });
+    }
+    const ytFallback = `https://music.youtube.com/search?q=${encodeURIComponent(rawQuery)}`;
+    const triggered = triggerBrowserLink(ytFallback, true);
+    return makeResult(
+      'playMusic',
+      triggered,
+      triggered
+        ? `Opened music search for "${rawQuery}" in web player.`
+        : 'Unable to open music playback in browser without Android APK.',
+      'browser',
+      { query: rawQuery, appName, url: ytFallback },
+      ytFallback,
+    );
+  }
+
+  if (name === 'controlMediaPlayback') {
+    const command = typeof args.command === 'string' ? args.command.trim().toLowerCase() : '';
+    const allowedCommands = ['play', 'pause', 'resume', 'toggle', 'next', 'previous', 'stop'];
+    if (!allowedCommands.includes(command)) {
+      return makeResult(
+        'controlMediaPlayback',
+        false,
+        `Unsupported media command "${command}". Use play, pause, resume, toggle, next, previous, or stop.`,
+        'validation',
+      );
+    }
+    if (!bridge?.controlMediaPlayback) {
+      return makeResult(
+        'controlMediaPlayback',
+        false,
+        'System media session playback controls require the Cosmic AI Android APK.',
+        'browser',
+        { command, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.controlMediaPlayback(command);
+    return makeResult('controlMediaPlayback', res.ok, res.message, 'android-bridge', {
+      command,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'controlDeviceSetting') {
+    const setting = typeof args.setting === 'string' ? args.setting.trim().toLowerCase() : '';
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'get';
+    const value = typeof args.value === 'number' && Number.isFinite(args.value) ? args.value : -1;
+    if (!setting) {
+      return makeResult('controlDeviceSetting', false, 'Device setting target is required.', 'validation');
+    }
+    if (!bridge?.controlDeviceSetting) {
+      return makeResult(
+        'controlDeviceSetting',
+        false,
+        `Hardware & system setting control ("${setting}") is available in the Cosmic AI Android APK.`,
+        'browser',
+        { setting, action, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.controlDeviceSetting(setting, action, value);
+    return makeResult('controlDeviceSetting', res.ok, res.message, 'android-bridge', {
+      setting,
+      action,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'inspectScreen') {
+    const question = typeof args.question === 'string' ? args.question.trim() : '';
+    const includeScreenshot = args.includeScreenshot === true;
+    if (!bridge?.inspectScreen) {
+      return makeResult(
+        'inspectScreen',
+        false,
+        'Live phone screen reading and Accessibility inspection require the Cosmic AI Android APK.',
+        'browser',
+        { requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.inspectScreen(question, includeScreenshot);
+    return makeResult('inspectScreen', res.ok, res.message, 'android-bridge', {
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'performScreenAction') {
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+    const targetText = typeof args.targetText === 'string' ? args.targetText.trim() : '';
+    const inputText = typeof args.inputText === 'string' ? args.inputText : '';
+    if (!action) {
+      return makeResult('performScreenAction', false, 'Screen action type is required.', 'validation');
+    }
+    if (!bridge?.performScreenAction) {
+      return makeResult(
+        'performScreenAction',
+        false,
+        'On-screen tap, scroll, back, home, and UI interaction require the Cosmic AI Android APK with Accessibility permission.',
+        'browser',
+        { action, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.performScreenAction(action, targetText, inputText);
+    return makeResult('performScreenAction', res.ok, res.message, 'android-bridge', {
+      action,
+      targetText,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'searchWhatsAppChat') {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const useBusiness = args.useBusiness === true;
+    if (!query) {
+      return makeResult('searchWhatsAppChat', false, 'Search query is required.', 'validation');
+    }
+    if (!bridge?.searchWhatsAppChat) {
+      return makeResult(
+        'searchWhatsAppChat',
+        false,
+        'Searching WhatsApp conversations requires the Cosmic AI Android APK.',
+        'browser',
+        { query, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.searchWhatsAppChat(query, useBusiness);
+    return makeResult('searchWhatsAppChat', res.ok, res.message, 'android-bridge', {
+      query,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'openWhatsAppGroupOrChat') {
+    const chatName = typeof args.chatName === 'string' ? args.chatName.trim() : '';
+    const useBusiness = args.useBusiness === true;
+    if (!chatName) {
+      return makeResult('openWhatsAppGroupOrChat', false, 'Chat or group name is required.', 'validation');
+    }
+    if (!bridge?.openWhatsAppGroupOrChat) {
+      return makeResult(
+        'openWhatsAppGroupOrChat',
+        false,
+        'Opening specific WhatsApp groups or chats requires the Cosmic AI Android APK.',
+        'browser',
+        { chatName, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.openWhatsAppGroupOrChat(chatName, useBusiness);
+    return makeResult('openWhatsAppGroupOrChat', res.ok, res.message, 'android-bridge', {
+      chatName,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'readVisibleWhatsAppChat') {
+    const maxMessages =
+      typeof args.maxMessages === 'number' && Number.isFinite(args.maxMessages)
+        ? Math.max(1, Math.min(30, Math.round(args.maxMessages)))
+        : 10;
+    if (!bridge?.readVisibleWhatsAppChat) {
+      return makeResult(
+        'readVisibleWhatsAppChat',
+        false,
+        'Reading visible WhatsApp conversation content requires the Cosmic AI Android APK with Accessibility enabled.',
+        'browser',
+        { requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.readVisibleWhatsAppChat(maxMessages);
+    return makeResult('readVisibleWhatsAppChat', res.ok, res.message, 'android-bridge', {
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'setAlarmOrTimer') {
+    const kind = typeof args.kind === 'string' ? args.kind.trim().toLowerCase() : 'open_clock';
+    const hour = typeof args.hour === 'number' ? Math.round(args.hour) : -1;
+    const minute = typeof args.minute === 'number' ? Math.round(args.minute) : -1;
+    const seconds = typeof args.seconds === 'number' ? Math.round(args.seconds) : -1;
+    const label = typeof args.label === 'string' ? args.label.trim() : '';
+    if (!bridge?.setAlarmOrTimer) {
+      return makeResult(
+        'setAlarmOrTimer',
+        false,
+        'Setting Android alarms and timers requires the Cosmic AI Android APK.',
+        'browser',
+        { kind, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.setAlarmOrTimer(kind, hour, minute, seconds, label);
+    return makeResult('setAlarmOrTimer', res.ok, res.message, 'android-bridge', {
+      kind,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'manageFilesAndNotes') {
+    const operation = typeof args.operation === 'string' ? args.operation.trim().toLowerCase() : '';
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const noteTitle = typeof args.noteTitle === 'string' ? args.noteTitle.trim() : '';
+    const content = typeof args.content === 'string' ? args.content : '';
+    if (!operation) {
+      return makeResult('manageFilesAndNotes', false, 'File/note operation is required.', 'validation');
+    }
+    if (!bridge?.manageFilesAndNotes) {
+      return makeResult(
+        'manageFilesAndNotes',
+        false,
+        'Gallery search, Storage Access Framework files, Android Sharesheet, and device notes require the Cosmic AI Android APK.',
+        'browser',
+        { operation, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.manageFilesAndNotes(operation, query, noteTitle, content);
+    return makeResult('manageFilesAndNotes', res.ok, res.message, 'android-bridge', {
+      operation,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'openPlayStoreApp') {
+    const appNameOrQuery =
+      typeof args.appNameOrQuery === 'string' ? args.appNameOrQuery.trim() : '';
+    if (!appNameOrQuery) {
+      return makeResult('openPlayStoreApp', false, 'App name or query is required.', 'validation');
+    }
+    if (bridge?.openPlayStoreApp) {
+      const res = await bridge.openPlayStoreApp(appNameOrQuery);
+      return makeResult('openPlayStoreApp', res.ok, res.message, 'android-bridge', {
+        appNameOrQuery,
+      });
+    }
+    const playUrl = `https://play.google.com/store/search?q=${encodeURIComponent(appNameOrQuery)}&c=apps`;
+    const triggered = triggerBrowserLink(playUrl, true);
+    return makeResult(
+      'openPlayStoreApp',
+      triggered,
+      triggered
+        ? `Opened Play Store search for "${appNameOrQuery}".`
+        : 'Unable to open Play Store link.',
+      'browser',
+      { appNameOrQuery, url: playUrl },
+      playUrl,
+    );
+  }
+
+  if (name === 'runMultiStepAutomation') {
+    const command = typeof args.command === 'string' ? args.command.trim() : '';
+    if (!command) {
+      return makeResult('runMultiStepAutomation', false, 'Automation command is required.', 'validation');
+    }
+    if (!bridge?.runMultiStepAutomation) {
+      return makeResult(
+        'runMultiStepAutomation',
+        false,
+        'Multi-step background phone automation requires the Cosmic AI Android APK.',
+        'browser',
+        { command, requiresNativeBridge: true },
+      );
+    }
+    const res = await bridge.runMultiStepAutomation(command, activeMode);
+    return makeResult('runMultiStepAutomation', res.ok, res.message, 'android-bridge', {
+      command,
+      ...(res.data || {}),
+    });
+  }
+
+  if (name === 'stopAllAutomation') {
+    if (!bridge?.stopAllAutomation) {
+      return makeResult(
+        'stopAllAutomation',
+        true,
+        'No native Android automation tasks are running in browser mode.',
+        'browser',
+      );
+    }
+    const res = await bridge.stopAllAutomation();
+    return makeResult('stopAllAutomation', res.ok, res.message, 'android-bridge', {
+      ...(res.data || {}),
+    });
   }
 
   return makeResult(

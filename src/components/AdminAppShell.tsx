@@ -133,7 +133,6 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
     voiceOutputEnabled,
     liveVoiceOutputEnabled,
     isChatResponding,
-    isDeveloperVerified,
     features,
     pendingWhatsAppDraft,
     errorMessage,
@@ -1153,7 +1152,6 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
               moodProfile={moodProfile}
               isMicMuted={isMicMuted}
               voiceOutputEnabled={liveVoiceOutputEnabled}
-              isDeveloperVerified={isDeveloperVerified}
               isPremium={true}
               voiceQuotaLabel="OWNER"
               pendingPowerOnUnlock={false}

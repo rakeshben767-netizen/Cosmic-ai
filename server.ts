@@ -10,6 +10,7 @@ import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import {
   GoogleGenAI,
   Modality,
+  Type,
   type Content,
   type FunctionResponse,
   type LiveConnectConfig,
@@ -19,18 +20,11 @@ import {
 import {
   buildCosmicSystemInstruction,
   COSMIC_BADMASH_ENTRANCE_CUE,
-  COSMIC_DEVELOPER_RESPECT_NOTICE,
   COSMIC_TOOL_DECLARATIONS,
   getVoiceNameForMode,
   resolveCosmicFeatures,
   type CosmicPromptOptions,
 } from './src/utils/cosmicPrompts.ts';
-import {
-  issueAdminSessionToken,
-  verifyAdminPasscode,
-  verifyAdminSessionToken,
-  verifyDeveloperCode,
-} from './src/utils/developerAuth.ts';
 import {
   checkKnowledgeRateLimit,
   searchLiveKnowledge,
@@ -362,7 +356,7 @@ async function connectGeminiLiveWithFallback(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   const apiRateLimiter = new SlidingWindowRateLimiter();
   let firebaseAdminEnabled = false;
@@ -640,8 +634,6 @@ async function startServer() {
           .filter((x): x is string => typeof x === 'string')
           .slice(-6)
       : [];
-    const developerVerified =
-      Boolean(req.body?.developerVerified) || verifyDeveloperCode(cleanedMessage);
 
     let ai: GoogleGenAI;
     try {
@@ -658,7 +650,6 @@ async function startServer() {
       features,
       conversationMemory,
       recentResponses,
-      developerVerified,
       channel: 'text',
     });
 
@@ -801,7 +792,6 @@ async function startServer() {
               mode,
               model: modelName,
               timestamp: Date.now(),
-              developerVerified,
               liveKnowledge: latestLiveKnowledge,
               clientToolCalls,
             });
@@ -832,7 +822,6 @@ async function startServer() {
           mode,
           model: 'live-knowledge-fallback',
           timestamp: Date.now(),
-          developerVerified,
           liveKnowledge: sharedLiveKnowledge,
           clientToolCalls: [],
         });
@@ -964,8 +953,253 @@ async function startServer() {
     res.status(502).json({ ok: false, error: lastTtsError });
   });
 
-  // Protected Admin/Developer Authentication (never uses wildcard CORS)
-  const adminAttemptBuckets = new Map<string, number[]>();
+  app.options(['/api/automation/plan', '/api/automation/screen-analyze'], (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cosmic-Entitlement');
+    res.status(204).end();
+  });
+
+  app.post('/api/automation/plan', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    const planLimit = apiRateLimiter.checkAndConsume(`auto_plan:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: 60,
+    });
+    if (!planLimit.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many automation planning requests.' });
+      return;
+    }
+
+    const command = typeof req.body?.command === 'string' ? req.body.command.trim().slice(0, 1200) : '';
+    if (!command) {
+      res.status(400).json({ ok: false, error: 'Automation command is required.' });
+      return;
+    }
+    const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
+    const currentPackage = typeof req.body?.currentPackage === 'string' ? req.body.currentPackage.trim() : '';
+    const screenSummary = typeof req.body?.screenSummary === 'string' ? req.body.screenSummary.slice(0, 3500) : '';
+
+    let ai: GoogleGenAI;
+    try {
+      ai = createGenAIClient();
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.',
+      });
+      return;
+    }
+
+    const plannerInstruction = `You are Cosmic AI's Android Multi-Step Automation Task Planner (${mode === 'badmash' ? 'Badmash female Mumbai Tapori personality' : 'Normal polite female Hindi/English assistant personality'}).
+Convert ANY natural Hindi, English, Hinglish, or Marathi phone control command into a safe, ordered list of executable Android automation steps.
+Available tools & their argument keys:
+- openApp: { appName }
+- openYouTubeSearch: { query }
+- playYouTubeVideo: { query, autoSelectFirst }
+- playMusic: { query, appName }
+- controlMediaPlayback: { command: "play"|"pause"|"resume"|"next"|"previous"|"stop" }
+- findContact: { contactName }
+- draftWhatsAppMessage: { contactName, message }
+- sendWhatsAppMessage: { contactName, message, confirmed, useBusiness }
+- searchWhatsAppChat: { query, useBusiness }
+- openWhatsAppGroupOrChat: { chatName, useBusiness }
+- readVisibleWhatsAppChat: { maxMessages }
+- makeCall: { phoneNumber, confirmed }
+- callContact: { contactName, confirmed }
+- controlDeviceSetting: { setting, action, value }
+- inspectScreen: { question, includeScreenshot }
+- performScreenAction: { action: "tap"|"long_press"|"scroll_down"|"scroll_up"|"type_text"|"back"|"home"|"recents", targetText, inputText }
+- setAlarmOrTimer: { kind: "alarm"|"timer"|"open_clock", hour, minute, seconds, label }
+- manageFilesAndNotes: { operation, query, noteTitle, content }
+- openPlayStoreApp: { appNameOrQuery }
+- waitMs: { durationMs }
+
+Safety rules:
+- Set requiresConfirmation=true for phone calls, sending WhatsApp messages, deleting items, payments/purchases, or sensitive system changes.
+- Never target banking, OTP, password, or lock-screen fields.
+- Encode arguments JSON cleanly inside argsJson (a valid JSON object string).`;
+
+    const promptText = `User command: "${command}"\nCurrent foreground app: ${currentPackage || 'unknown'}\nScreen summary: ${screenSummary || 'unavailable'}`;
+
+    const planModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let lastErr = 'Unable to plan automation task.';
+    for (const modelName of planModels) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: promptText,
+          config: {
+            systemInstruction: plannerInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                intentSummary: { type: Type.STRING },
+                modeReply: { type: Type.STRING },
+                requiresConfirmation: { type: Type.BOOLEAN },
+                confirmationReason: { type: Type.STRING },
+                steps: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      tool: { type: Type.STRING },
+                      argsJson: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      expectedOutcome: { type: Type.STRING },
+                    },
+                    required: ['tool', 'argsJson', 'description'],
+                  },
+                },
+              },
+              required: ['intentSummary', 'modeReply', 'requiresConfirmation', 'steps'],
+            },
+          },
+        });
+        const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+          intentSummary?: string;
+          modeReply?: string;
+          requiresConfirmation?: boolean;
+          confirmationReason?: string;
+          steps?: Array<{
+            tool?: string;
+            argsJson?: string;
+            description?: string;
+            expectedOutcome?: string;
+          }>;
+        };
+        res.json({
+          ok: true,
+          model: modelName,
+          plan: {
+            intentSummary: parsed.intentSummary || command,
+            modeReply: parsed.modeReply || 'Executing your phone command now.',
+            requiresConfirmation: Boolean(parsed.requiresConfirmation),
+            confirmationReason: parsed.confirmationReason || '',
+            steps: Array.isArray(parsed.steps)
+              ? parsed.steps.slice(0, 8).map((s) => {
+                  let argsObj: Record<string, unknown> = {};
+                  try {
+                    if (s.argsJson) argsObj = JSON.parse(s.argsJson) as Record<string, unknown>;
+                  } catch {
+                    argsObj = {};
+                  }
+                  return {
+                    tool: s.tool || 'inspectScreen',
+                    args: argsObj,
+                    description: s.description || '',
+                    expectedOutcome: s.expectedOutcome || '',
+                  };
+                })
+              : [],
+          },
+        });
+        return;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+    res.status(502).json({ ok: false, error: lastErr });
+  });
+
+  app.post('/api/automation/screen-analyze', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const identity = await resolveRequestIdentity(req);
+    const screenLimit = apiRateLimiter.checkAndConsume(`screen_ai:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: 45,
+    });
+    if (!screenLimit.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many screen analysis requests.' });
+      return;
+    }
+
+    const question =
+      typeof req.body?.question === 'string' && req.body.question.trim()
+        ? req.body.question.trim().slice(0, 500)
+        : 'Explain what is visible on this screen and what actions are available.';
+    const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
+    const currentPackage = typeof req.body?.currentPackage === 'string' ? req.body.currentPackage.trim() : '';
+    const uiTreeSummary = typeof req.body?.uiTreeSummary === 'string' ? req.body.uiTreeSummary.slice(0, 8000) : '';
+    const screenshotBase64 =
+      typeof req.body?.screenshotBase64 === 'string' ? req.body.screenshotBase64.trim() : '';
+
+    if (!uiTreeSummary && !screenshotBase64) {
+      res.status(400).json({ ok: false, error: 'UI tree summary or screenshot image is required.' });
+      return;
+    }
+
+    let ai: GoogleGenAI;
+    try {
+      ai = createGenAIClient();
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.',
+      });
+      return;
+    }
+
+    const parts: Part[] = [];
+    if (screenshotBase64) {
+      parts.push({
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: screenshotBase64.replace(/^data:image\/[^;]+;base64,/, ''),
+        },
+      });
+    }
+    parts.push({
+      text: `Foreground app package: ${currentPackage || 'unknown'}\nUser request: ${question}\nAccessibility UI Tree:\n${uiTreeSummary || '(none)'}`,
+    });
+
+    const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let lastErr = 'Screen analysis failed.';
+    for (const modelName of models) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: { parts },
+          config: {
+            systemInstruction: `You are Cosmic AI's Screen Understanding Engine (${mode === 'badmash' ? 'Badmash female Tapori tone' : 'Normal polite Hindi/English female tone'}). Summarize visible screen content clearly and suggest the best visible clickable target label if the user asked to press something. Never read or echo passwords/OTPs.`,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: { type: Type.STRING },
+                recommendedTargetText: { type: Type.STRING },
+                recommendedAction: { type: Type.STRING },
+              },
+              required: ['summary'],
+            },
+          },
+        });
+        const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+          summary?: string;
+          recommendedTargetText?: string;
+          recommendedAction?: string;
+        };
+        res.json({
+          ok: true,
+          summary: parsed.summary || 'Screen inspected.',
+          recommendedTargetText: parsed.recommendedTargetText || '',
+          recommendedAction: parsed.recommendedAction || '',
+        });
+        return;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+    res.status(502).json({ ok: false, error: lastErr });
+  });
+
+  // Protected Owner-Only Receipt Verification (never uses wildcard CORS)
   const resolveAdminCorsOrigin = (req: express.Request): string | null => {
     const origin = req.headers.origin;
     if (!origin) return null;
@@ -976,72 +1210,6 @@ async function startServer() {
     }
     return null;
   };
-
-  app.options(['/api/admin/verify', '/api/admin/status'], (req, res) => {
-    const allowedOrigin = resolveAdminCorsOrigin(req);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-    }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.status(204).end();
-  });
-
-  app.post('/api/admin/verify', (req, res) => {
-    const allowedOrigin = resolveAdminCorsOrigin(req);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-    }
-    res.setHeader('Cache-Control', 'no-store');
-
-    const clientIp =
-      (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      'unknown';
-    const now = Date.now();
-    const attempts = (adminAttemptBuckets.get(clientIp) ?? []).filter(
-      (ts) => now - ts < 5 * 60 * 1000,
-    );
-    if (attempts.length >= 10) {
-      adminAttemptBuckets.set(clientIp, attempts);
-      res.status(429).json({ ok: false, error: 'Too many verification attempts. Wait 5 minutes.' });
-      return;
-    }
-
-    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
-    if (!verifyAdminPasscode(passcode)) {
-      attempts.push(now);
-      adminAttemptBuckets.set(clientIp, attempts);
-      res.status(401).json({ ok: false, error: 'Invalid developer passcode.' });
-      return;
-    }
-
-    const sessionToken = issueAdminSessionToken();
-    res.json({ ok: true, token: sessionToken.token, expiresAt: sessionToken.expiresAt });
-  });
-
-  app.get('/api/admin/status', (req, res) => {
-    const allowedOrigin = resolveAdminCorsOrigin(req);
-    if (allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-      res.setHeader('Vary', 'Origin');
-    }
-    res.setHeader('Cache-Control', 'no-store');
-
-    const authHeader = req.headers.authorization || '';
-    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!verifyAdminSessionToken(bearer)) {
-      res.status(401).json({ ok: false, authorized: false });
-      return;
-    }
-    res.json({
-      ok: true,
-      authorized: true,
-      featuresEnabledInBackground: true,
-    });
-  });
 
   app.options('/api/admin/verify-receipts', (req, res) => {
     const allowedOrigin = resolveAdminCorsOrigin(req);
@@ -1218,7 +1386,6 @@ async function startServer() {
     let activeSession: LiveSession | null = null;
     let activeMode: CosmicMode = 'normal';
     let activeFeatures: CosmicFeaturesConfig = { ...DEFAULT_COSMIC_FEATURES };
-    let isDeveloperVerified = false;
     let latestResumeHandle: string | null = null;
     const recentAssistantOpeners: string[] = [];
     let activeConversationMemory: ConversationMemoryItem[] = [];
@@ -1277,19 +1444,6 @@ async function startServer() {
       }
     };
 
-    const promoteDeveloperRespectMode = (triggerSession: LiveSession | null) => {
-      if (isDeveloperVerified) return;
-      isDeveloperVerified = true;
-      sendJson(clientWs, { type: 'developer_verified', verified: true });
-      if (triggerSession) {
-        try {
-          triggerSession.sendRealtimeInput({ text: COSMIC_DEVELOPER_RESPECT_NOTICE });
-        } catch (err) {
-          console.warn('[Cosmic Live] Failed injecting Respect Mode notice:', err);
-        }
-      }
-    };
-
     const closeActiveSession = () => {
       if (activeSession) {
         const s = activeSession;
@@ -1342,7 +1496,6 @@ async function startServer() {
           ai,
           targetMode,
           {
-            developerVerified: isDeveloperVerified,
             recentResponses: recentAssistantOpeners,
             conversationMemory: activeConversationMemory,
             features: activeFeatures,
@@ -1423,9 +1576,6 @@ async function startServer() {
               const incomingChunk = serverContent.inputTranscription.text;
               currentInputTranscriptBuffer =
                 `${currentInputTranscriptBuffer} ${incomingChunk}`.trim();
-              if (!isDeveloperVerified && verifyDeveloperCode(currentInputTranscriptBuffer)) {
-                promoteDeveloperRespectMode(activeSession);
-              }
               sendJson(clientWs, {
                 type: 'input_transcript',
                 text: incomingChunk,
@@ -1582,7 +1732,6 @@ async function startServer() {
           resumed,
           autoResumed: Boolean(opts.isAutoResume),
           elapsedMs: Date.now() - connectStartedAt,
-          developerVerified: isDeveloperVerified,
           resumeHandle: latestResumeHandle,
         });
 
@@ -1709,14 +1858,7 @@ async function startServer() {
         const cleanedText = msg.text.trim();
         recordMemoryTurn('user', cleanedText, activeMode);
         try {
-          if (!isDeveloperVerified && verifyDeveloperCode(cleanedText)) {
-            promoteDeveloperRespectMode(activeSession);
-            activeSession.sendRealtimeInput({
-              text: `${COSMIC_DEVELOPER_RESPECT_NOTICE}\nDeveloper message: ${cleanedText}`,
-            });
-          } else {
-            activeSession.sendRealtimeInput({ text: cleanedText });
-          }
+          activeSession.sendRealtimeInput({ text: cleanedText });
         } catch (err) {
           console.error('[Cosmic Live] Failed forwarding text input:', err);
         }
