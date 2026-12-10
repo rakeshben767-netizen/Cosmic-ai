@@ -30,6 +30,14 @@ import {
   searchLiveKnowledge,
 } from './src/services/liveKnowledgeService.ts';
 import {
+  detectRealTimeIntent,
+  fetchLiveExchangeRate,
+  fetchLiveWeather,
+  resolveWorldTime,
+  searchYouTubeLive,
+  type YouTubeSearchMode,
+} from './src/services/realtimeDataEngine.ts';
+import {
   DEFAULT_COSMIC_FEATURES,
   type ConversationMemoryItem,
   type CosmicFeaturesConfig,
@@ -592,6 +600,169 @@ async function startServer() {
     void handleKnowledgeSearch(req, res);
   });
 
+  app.options(
+    [
+      '/api/live/weather',
+      '/api/live/sports',
+      '/api/live/youtube',
+      '/api/live/realtime',
+      '/api/live/alert-check',
+      '/api/chat/stream',
+    ],
+    (_req, res) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cosmic-Entitlement');
+      res.status(204).end();
+    },
+  );
+
+  const handleWeatherRoute = async (req: express.Request, res: express.Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
+    if (!verifiedPro && !checkKnowledgeRateLimit(`wx:${identity.key}`)) {
+      res.status(429).json({ ok: false, error: 'Rate limit exceeded for live weather.' });
+      return;
+    }
+    const cityOrQuery =
+      (req.method === 'POST' ? (req.body?.city ?? req.body?.query) : (req.query.city ?? req.query.q)) ||
+      'Mumbai';
+    const result = await fetchLiveWeather(String(cityOrQuery).slice(0, 120));
+    res.status(result.ok ? 200 : 503).json({
+      ...result,
+      fetchedAt: result.data?.fetchedAt || new Date().toISOString(),
+    });
+  };
+  app.get('/api/live/weather', (req, res) => void handleWeatherRoute(req, res));
+  app.post('/api/live/weather', (req, res) => void handleWeatherRoute(req, res));
+
+  const handleSportsRoute = async (req: express.Request, res: express.Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
+    if (!verifiedPro && !checkKnowledgeRateLimit(`sp:${identity.key}`)) {
+      res.status(429).json({ ok: false, error: 'Rate limit exceeded for live sports.' });
+      return;
+    }
+    const query = String(
+      (req.method === 'POST' ? req.body?.query : req.query.q) || 'IPL live cricket score today',
+    ).slice(0, 180);
+    const ai = tryCreateOptionalGenAIClient();
+    const result = await searchLiveKnowledge(query, 'sports', { ai });
+    res.status(result.ok ? 200 : 503).json(result);
+  };
+  app.get('/api/live/sports', (req, res) => void handleSportsRoute(req, res));
+  app.post('/api/live/sports', (req, res) => void handleSportsRoute(req, res));
+
+  const handleYouTubeRoute = async (req: express.Request, res: express.Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
+    if (!verifiedPro && !checkKnowledgeRateLimit(`yt:${identity.key}`)) {
+      res.status(429).json({ ok: false, error: 'Rate limit exceeded for YouTube search.' });
+      return;
+    }
+    const rawQuery = String(
+      (req.method === 'POST' ? req.body?.query : req.query.q) || '',
+    ).slice(0, 180);
+    const rawMode = String(
+      (req.method === 'POST' ? req.body?.mode : req.query.mode) || 'search',
+    ) as YouTubeSearchMode;
+    const videoUrlOrId = String(
+      (req.method === 'POST' ? req.body?.videoUrlOrId : req.query.v) || '',
+    ).slice(0, 200);
+    if (!rawQuery.trim() && !videoUrlOrId.trim()) {
+      res.status(400).json({ ok: false, error: 'Search query or videoUrlOrId is required.' });
+      return;
+    }
+    const ai = tryCreateOptionalGenAIClient();
+    const result = await searchYouTubeLive({
+      query: rawQuery,
+      mode: rawMode,
+      videoUrlOrId: videoUrlOrId || undefined,
+      ai,
+    });
+    res.status(result.ok ? 200 : 503).json(result);
+  };
+  app.get('/api/live/youtube', (req, res) => void handleYouTubeRoute(req, res));
+  app.post('/api/live/youtube', (req, res) => void handleYouTubeRoute(req, res));
+
+  const handleRealtimeRoute = async (req: express.Request, res: express.Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
+    if (!verifiedPro && !checkKnowledgeRateLimit(`rt:${identity.key}`)) {
+      res.status(429).json({ ok: false, error: 'Rate limit exceeded for real-time data.' });
+      return;
+    }
+    const type = String((req.method === 'POST' ? req.body?.type : req.query.type) || 'auto').toLowerCase();
+    const query = String((req.method === 'POST' ? req.body?.query : req.query.q) || '').slice(0, 200);
+    if (!query.trim()) {
+      res.status(400).json({ ok: false, error: 'Query is required.' });
+      return;
+    }
+    const ai = tryCreateOptionalGenAIClient();
+    if (type === 'currency') {
+      const fx = await fetchLiveExchangeRate(query);
+      res.status(fx.ok ? 200 : 503).json(fx);
+      return;
+    }
+    if (type === 'world-time' || type === 'time') {
+      res.json(resolveWorldTime(query));
+      return;
+    }
+    const category =
+      type === 'stocks' || type === 'products'
+        ? 'finance-prices'
+        : type === 'traffic'
+          ? 'traffic'
+          : type === 'news'
+            ? 'breaking'
+            : undefined;
+    const result = await searchLiveKnowledge(query, category, { ai });
+    res.status(result.ok ? 200 : 503).json(result);
+  };
+  app.get('/api/live/realtime', (req, res) => void handleRealtimeRoute(req, res));
+  app.post('/api/live/realtime', (req, res) => void handleRealtimeRoute(req, res));
+
+  app.post('/api/live/alert-check', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await resolveRequestIdentity(req);
+    const alertLimit = apiRateLimiter.checkAndConsume(`alert:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: 30,
+    });
+    if (!alertLimit.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many alert checks.' });
+      return;
+    }
+    const category = String(req.body?.category || 'news').toLowerCase();
+    const query = String(req.body?.query || '').trim().slice(0, 180);
+    const city = String(req.body?.city || '').trim().slice(0, 80);
+    const effectiveQuery = query || (category === 'weather' ? city || 'Mumbai weather' : 'India top breaking news');
+    const ai = tryCreateOptionalGenAIClient();
+    const mappedCategory =
+      category === 'weather' ? 'weather' : category === 'sports' ? 'sports' : category === 'news' ? 'breaking' : 'general';
+    const result = await searchLiveKnowledge(effectiveQuery, mappedCategory, { ai });
+    const topItem = result.items[0];
+    res.status(result.ok ? 200 : 503).json({
+      ok: result.ok,
+      triggered: result.ok && (result.items.length > 0 || Boolean(result.summary)),
+      headline: topItem?.headline || result.query,
+      summary: result.summary,
+      url: topItem?.url || null,
+      fetchedAt: result.fetchedAt,
+      lastUpdatedLabel: result.lastUpdatedLabel,
+      error: result.error,
+    });
+  });
+
   app.options(['/api/chat', '/api/tts', '/api/safety/report'], (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -835,6 +1006,227 @@ async function startServer() {
       const msg = formatReadableChatError(err);
       console.error('[Cosmic Chat] /api/chat error:', msg);
       res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/chat/stream', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-cache, no-store');
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Connection', 'keep-alive');
+
+    const sendSse = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const identity = await resolveRequestIdentity(req);
+    const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
+    const isOwnerAdmin = Boolean(identity.emailVerified && isOwnerAdminEmail(identity.email));
+    const chatLimit = apiRateLimiter.checkAndConsume(`chat:${identity.key}`, {
+      windowMs: 60_000,
+      maxRequests: verifiedPro || isOwnerAdmin ? 120 : identity.uid ? 30 : 18,
+    });
+    if (!chatLimit.allowed) {
+      sendSse({
+        type: 'error',
+        error: `Too many requests. Please wait ${chatLimit.retryAfterSec}s before messaging Cosmic AI again.`,
+      });
+      res.end();
+      return;
+    }
+
+    const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!rawMessage) {
+      sendSse({ type: 'error', error: 'Message text is required.' });
+      res.end();
+      return;
+    }
+
+    const cleanedMessage = rawMessage.slice(0, 2000);
+    const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
+    const features = resolveCosmicFeatures(req.body?.features as Partial<CosmicFeaturesConfig> | undefined);
+    const conversationMemory = sanitizeConversationMemoryPayload(req.body?.conversationMemory);
+    const recentResponses = Array.isArray(req.body?.recentResponses)
+      ? (req.body.recentResponses as unknown[])
+          .filter((x): x is string => typeof x === 'string')
+          .slice(-6)
+      : [];
+
+    let ai: GoogleGenAI;
+    try {
+      ai = createGenAIClient();
+    } catch (err) {
+      sendSse({
+        type: 'error',
+        error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing on backend.',
+      });
+      res.end();
+      return;
+    }
+
+    const systemInstruction = buildCosmicSystemInstruction(mode, {
+      features,
+      conversationMemory,
+      recentResponses,
+      channel: 'text',
+    });
+
+    const intent = detectRealTimeIntent(cleanedMessage);
+    let preloadedLiveKnowledge: Awaited<ReturnType<typeof searchLiveKnowledge>> | null = null;
+    const contents: Content[] = [];
+
+    if (intent.needsLiveData) {
+      sendSse({
+        type: 'status',
+        phase: 'searching',
+        category: intent.route,
+        query: cleanedMessage.slice(0, 120),
+        message: `Searching live ${intent.route.replace('-', ' ')} sources...`,
+        timestamp: new Date().toISOString(),
+      });
+      const lkCategory =
+        intent.route === 'news' ? 'breaking' : intent.route === 'products' ? 'products' : intent.route;
+      preloadedLiveKnowledge = await searchLiveKnowledge(cleanedMessage, lkCategory, { ai });
+      sendSse({ type: 'sources', liveKnowledge: preloadedLiveKnowledge });
+
+      if (preloadedLiveKnowledge.ok) {
+        contents.push({
+          role: 'user',
+          parts: [
+            {
+              text: `${cleanedMessage}\n\n[VERIFIED LIVE DATA (${preloadedLiveKnowledge.lastUpdatedLabel || preloadedLiveKnowledge.fetchedAt}) — Answer strictly from these verified real-time facts and mention source links & last updated time. Never invent numbers:]\n${preloadedLiveKnowledge.summary}`,
+            },
+          ],
+        });
+      } else {
+        contents.push({
+          role: 'user',
+          parts: [
+            {
+              text: `${cleanedMessage}\n\n[LIVE DATA STATUS: Real-time search failed or returned unverified data (${preloadedLiveKnowledge.error || 'unavailable'}). Inform the user honestly that live data could not be verified right now — DO NOT invent live scores, weather, or prices.]`,
+            },
+          ],
+        });
+      }
+    } else {
+      sendSse({
+        type: 'status',
+        phase: 'detecting',
+        category: 'internal',
+        query: cleanedMessage.slice(0, 80),
+        message: 'Cosmic is preparing response...',
+        timestamp: new Date().toISOString(),
+      });
+      contents.push({ role: 'user', parts: [{ text: cleanedMessage }] });
+    }
+
+    const streamModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let streamedText = '';
+    const clientToolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+    let usedModel = streamModels[0];
+
+    try {
+      for (const modelName of streamModels) {
+        try {
+          usedModel = modelName;
+          const stream = await ai.models.generateContentStream({
+            model: modelName,
+            contents,
+            config: {
+              systemInstruction,
+              tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
+            },
+          });
+
+          for await (const chunk of stream) {
+            if (chunk.text) {
+              streamedText += chunk.text;
+              sendSse({ type: 'chunk', text: chunk.text });
+            }
+            const calls = chunk.functionCalls;
+            if (calls && calls.length > 0) {
+              for (const fc of calls) {
+                const callName = fc.name || '';
+                const args = (fc.args as Record<string, unknown>) || {};
+                const callId =
+                  fc.id || `sse_fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                if (callName === 'searchLiveKnowledge') {
+                  const q = typeof args.query === 'string' ? args.query : cleanedMessage;
+                  const cat = typeof args.category === 'string' ? args.category : 'general';
+                  sendSse({
+                    type: 'status',
+                    phase: 'searching',
+                    category: cat,
+                    query: q,
+                    message: `Verifying live ${cat} sources...`,
+                    timestamp: new Date().toISOString(),
+                  });
+                  const liveRes = await searchLiveKnowledge(q, cat, { ai });
+                  preloadedLiveKnowledge = liveRes;
+                  sendSse({ type: 'sources', liveKnowledge: liveRes });
+                  if (!streamedText.trim() && liveRes.summary) {
+                    const summaryReply = liveRes.summary;
+                    streamedText = summaryReply;
+                    sendSse({ type: 'chunk', text: summaryReply });
+                  }
+                } else {
+                  clientToolCalls.push({ id: callId, name: callName, args });
+                }
+              }
+            }
+          }
+          if (streamedText.trim().length > 0 || clientToolCalls.length > 0) {
+            break;
+          }
+        } catch (modelErr) {
+          console.warn(
+            `[Cosmic Stream] Model ${modelName} error:`,
+            modelErr instanceof Error ? modelErr.message : String(modelErr),
+          );
+          if (streamedText.trim().length > 0) break;
+        }
+      }
+
+      if (!streamedText.trim() && clientToolCalls.length > 0) {
+        streamedText =
+          mode === 'badmash'
+            ? 'Samajh gaya bhidu, device action chala raha hoon.'
+            : 'Executing your phone request now.';
+        sendSse({ type: 'chunk', text: streamedText });
+      }
+
+      if (!streamedText.trim() && preloadedLiveKnowledge?.ok && preloadedLiveKnowledge.summary) {
+        streamedText = preloadedLiveKnowledge.summary;
+        sendSse({ type: 'chunk', text: streamedText });
+      }
+
+      if (!streamedText.trim()) {
+        sendSse({
+          type: 'error',
+          error: 'Unable to generate a response right now. Please try again.',
+        });
+      } else {
+        sendSse({
+          type: 'done',
+          reply: streamedText.trim(),
+          mode,
+          model: usedModel,
+          timestamp: Date.now(),
+          liveKnowledge: preloadedLiveKnowledge,
+          clientToolCalls,
+        });
+      }
+    } catch (err) {
+      sendSse({
+        type: 'error',
+        error: err instanceof Error ? err.message : 'Streaming failed.',
+      });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 

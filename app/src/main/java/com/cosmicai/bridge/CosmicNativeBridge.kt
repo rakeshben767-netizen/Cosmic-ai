@@ -20,6 +20,15 @@ import com.cosmicai.automation.PhoneControlManager
 import com.cosmicai.automation.ScreenUnderstandingManager
 import com.cosmicai.automation.WhatsAppAutomationManager
 import com.cosmicai.billing.PlayBillingManager
+import com.cosmicai.livedata.LiveResponseManager
+import com.cosmicai.livedata.LiveSearchManager
+import com.cosmicai.livedata.NotificationAlertManager
+import com.cosmicai.livedata.RealTimeAPIManager
+import com.cosmicai.livedata.SourceVerificationManager
+import com.cosmicai.livedata.SportsDataManager
+import com.cosmicai.livedata.WeatherDataManager
+import com.cosmicai.livedata.WebDataManager
+import com.cosmicai.livedata.YouTubeSearchManager
 import com.cosmicai.security.CosmicSecurityGuard
 import com.cosmicai.ui.AutomationControlActivity
 import kotlinx.coroutines.runBlocking
@@ -400,5 +409,110 @@ class CosmicNativeBridge(private val context: Context) {
     fun notifyAuthComplete(): String {
         (context as? MainActivity)?.dismissAuthPopup()
         return ActionResult(ok = true, message = "Auth popup closed cleanly.").toJsonString()
+    }
+
+    @JavascriptInterface
+    fun searchLiveWeb(query: String?, category: String?): String {
+        val q = query?.trim().orEmpty()
+        val cat = category?.trim()
+        val res = runBlocking {
+            val (liveResult, verification) = LiveSearchManager.search(context, q, cat)
+            LiveResponseManager.toActionResult(liveResult, verification)
+        }
+        return recordAndSerialize("Live Search: $q", "Search real-time web sources", "Live Knowledge Engine", res)
+    }
+
+    @JavascriptInterface
+    fun getLiveWeather(city: String?): String {
+        val c = city?.trim().orEmpty().ifBlank { "Mumbai" }
+        val res = runBlocking {
+            val liveResult = WeatherDataManager.fetchWeather(context, c)
+            val verification = SourceVerificationManager.verify(liveResult)
+            LiveResponseManager.toActionResult(liveResult, verification)
+        }
+        return recordAndSerialize("Weather: $c", "Fetch live weather forecast", "Open-Meteo", res)
+    }
+
+    @JavascriptInterface
+    fun getLiveSports(query: String?): String {
+        val q = query?.trim().orEmpty().ifBlank { "IPL live cricket score today" }
+        val res = runBlocking {
+            val liveResult = SportsDataManager.fetchLiveSports(context, q)
+            val verification = SourceVerificationManager.verify(liveResult)
+            LiveResponseManager.toActionResult(liveResult, verification)
+        }
+        return recordAndSerialize("Sports: $q", "Fetch live sports update", "Live Sports Engine", res)
+    }
+
+    @JavascriptInterface
+    fun searchYouTubeLive(query: String?, mode: String?): String {
+        val q = query?.trim().orEmpty()
+        val m = mode?.trim().orEmpty().ifBlank { "search" }
+        val res = runBlocking {
+            val liveResult = YouTubeSearchManager.searchVideos(context, q, m)
+            val verification = SourceVerificationManager.verify(liveResult)
+            LiveResponseManager.toActionResult(liveResult, verification)
+        }
+        return recordAndSerialize("YouTube Live: $q", "Search live YouTube videos", "YouTube Intelligence", res)
+    }
+
+    @JavascriptInterface
+    fun getRealtimeApiData(type: String?, query: String?): String {
+        val t = type?.trim().orEmpty().ifBlank { "auto" }
+        val q = query?.trim().orEmpty()
+        val res = runBlocking {
+            val liveResult = RealTimeAPIManager.queryRealtime(context, t, q)
+            val verification = SourceVerificationManager.verify(liveResult)
+            LiveResponseManager.toActionResult(liveResult, verification)
+        }
+        return recordAndSerialize("Realtime ($t): $q", "Query real-time API", "RealTimeAPIManager", res)
+    }
+
+    @JavascriptInterface
+    fun scheduleLiveAlert(
+        category: String?,
+        title: String?,
+        query: String?,
+        city: String?,
+        intervalMinutes: Int
+    ): String {
+        val res = NotificationAlertManager.scheduleAlert(
+            context = context,
+            category = category ?: "news",
+            title = title ?: "",
+            query = query ?: "",
+            city = city,
+            intervalMinutes = intervalMinutes
+        )
+        return recordAndSerialize("Schedule alert: ${title ?: query}", "Create WorkManager alert", "WorkManager", res)
+    }
+
+    @JavascriptInterface
+    fun getLiveAlerts(): String {
+        return NotificationAlertManager.getAlertsJsonString(context)
+    }
+
+    @JavascriptInterface
+    fun toggleLiveAlert(alertId: String?, enabled: Boolean): String {
+        return NotificationAlertManager.toggleAlert(context, alertId.orEmpty(), enabled).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun deleteLiveAlert(alertId: String?): String {
+        return NotificationAlertManager.deleteAlert(context, alertId.orEmpty()).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun runLiveAlertNow(alertId: String?): String {
+        val res = runBlocking {
+            NotificationAlertManager.runAlertNow(context, alertId.orEmpty())
+        }
+        return res.toJsonString()
+    }
+
+    @JavascriptInterface
+    fun setBackendUrl(url: String?): String {
+        val (ok, msg) = WebDataManager.setBackendBaseUrl(context, url)
+        return ActionResult(ok = ok, message = msg).toJsonString()
     }
 }

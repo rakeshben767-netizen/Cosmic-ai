@@ -206,11 +206,12 @@ export const MUMBAI_SLANG_VOCABULARY: TaporiTermEntry[] = [
   },
   {
     term: 'Shaanapanti / Shaanpatti',
+    aliases: ['Shaanapati'],
     meaning: 'Acting oversmart / Showing unnecessary cleverness',
-    context: 'Calling out show-off tricks or pretentious logic.',
+    context: 'Pronounce cleanly as Shaanapati (शाणापती). Never repeat or overuse this word across replies—rotate fresh Mumbaiya vocabulary.',
     tone: 'playful',
-    appropriateUsage: 'Calling out bluffs in debates or roasts.',
-    example: 'Apun ke saamne shaanapanti nahi chalegi bantai.',
+    appropriateUsage: 'Occasional bluff callout only; avoid repeating repeatedly.',
+    example: 'Apun ke saamne shaanapati nahi chalegi bantai.',
   },
   {
     term: 'Chidiya',
@@ -637,7 +638,7 @@ ${
 STRUCTURED VOCABULARY REFERENCE:
 ${vocabCompact}
 
-NATURAL EXPRESSIONS BANK (rotate across all 68 Tapori & Marathi terms dynamically—NEVER say "bare bare", "scene tight hai", or spam "main don hoon"; use at most 1 fitting punchy expression per turn):
+NATURAL EXPRESSIONS BANK (rotate dynamically across ALL 68 diverse Tapori & Marathi terms—NEVER say "bare bare", "scene tight hai", "main don hoon", or repeatedly say "shaanapati"/"shaanapanti"; use fresh, varied wording every turn):
 ${expressionsCompact}
 
 MEME & POP CULTURE INTELLIGENCE:

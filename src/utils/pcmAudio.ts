@@ -139,7 +139,7 @@ export function computeRmsLevel(samples: Float32Array): number {
 export const MIN_SPEECH_RATE = 0.75;
 export const MAX_SPEECH_RATE = 1.5;
 export const DEFAULT_SPEECH_RATE = 1.0;
-export const RAP_SPEECH_RATE = 1.5;
+export const RAP_SPEECH_RATE = 1.0;
 
 export function clampSpeechRate(rate: unknown): number {
   if (typeof rate !== 'number' || !Number.isFinite(rate)) {

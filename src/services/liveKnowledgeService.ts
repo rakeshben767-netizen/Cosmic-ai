@@ -1,5 +1,11 @@
 import type { GoogleGenAI } from '@google/genai';
 import type { LiveKnowledgeItem, LiveKnowledgeSearchResult } from '../types/cosmic.ts';
+import {
+  fetchLiveExchangeRate,
+  fetchLiveWeather,
+  resolveWorldTime,
+  searchYouTubeLive,
+} from './realtimeDataEngine.ts';
 
 export const KNOWLEDGE_CATEGORIES = [
   'breaking',
@@ -16,6 +22,11 @@ export const KNOWLEDGE_CATEGORIES = [
   'sports',
   'weather',
   'finance-prices',
+  'currency',
+  'world-time',
+  'youtube',
+  'traffic',
+  'products',
   'pop-culture',
   'slang',
   'general',
@@ -66,13 +77,28 @@ export function normalizeKnowledgeCategory(raw?: string): KnowledgeCategory {
   const direct = KNOWLEDGE_CATEGORIES.find((c) => c === cleaned);
   if (direct) return direct;
 
-  if (/weather|mausam|barish|rain|temperature|forecast|aqi|humidity|climate/.test(cleaned)) {
+  if (/weather|mausam|barish|baarish|rain|temperature|forecast|aqi|humidity|climate/.test(cleaned)) {
     return 'weather';
   }
-  if (/gold|silver|sona|chandi|price|rate|bullion|petrol|diesel|nifty|sensex|stock|share|crypto|bitcoin|btc|currency|usd|inr|finance/.test(cleaned)) {
+  if (/exchange|forex|usd|euro|eur|gbp|dirham|aed|currency|dollar-to|rupee/.test(cleaned)) {
+    return 'currency';
+  }
+  if (/world-time|timezone|current-time|time-in|kitne-baje/.test(cleaned)) {
+    return 'world-time';
+  }
+  if (/youtube|yt-video|youtube-short|creator-video/.test(cleaned)) {
+    return 'youtube';
+  }
+  if (/traffic|route|highway|road-block/.test(cleaned)) {
+    return 'traffic';
+  }
+  if (/product-price|amazon|flipkart|iphone-price|laptop-price/.test(cleaned)) {
+    return 'products';
+  }
+  if (/gold|silver|sona|chandi|price|rate|bullion|petrol|diesel|nifty|sensex|stock|share|crypto|bitcoin|btc|finance/.test(cleaned)) {
     return 'finance-prices';
   }
-  if (/sport|cricket|ipl|score|run|wicket|football|match|bcci|tournament/.test(cleaned)) {
+  if (/sport|cricket|ipl|score|run|wicket|football|match|bcci|tournament|premier-league|fifa|standings/.test(cleaned)) {
     return 'sports';
   }
   if (/mumbai|maharashtra|pune|marathi/.test(cleaned)) return 'maharashtra-mumbai';
@@ -422,11 +448,28 @@ export function getCacheTtlForCategory(category: KnowledgeCategory): number {
     category === 'sports' ||
     category === 'weather' ||
     category === 'finance-prices' ||
+    category === 'currency' ||
+    category === 'world-time' ||
+    category === 'traffic' ||
     category === 'breaking'
   ) {
     return VOLATILE_LIVE_CACHE_TTL_MS;
   }
   return CACHE_TTL_MS;
+}
+
+function formatReadableTimestamp(iso: string): string {
+  try {
+    return (
+      new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }).format(new Date(iso)) + ' IST'
+    );
+  } catch {
+    return iso;
+  }
 }
 
 export async function searchLiveKnowledge(
@@ -446,6 +489,132 @@ export async function searchLiveKnowledge(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+
+  // Direct verified live API paths when no custom mock RSS loader was injected in unit tests
+  if (!deps.fetchRssFn) {
+    try {
+      if (category === 'world-time') {
+        clearTimeout(timer);
+        const wt = resolveWorldTime(rawQuery);
+        return {
+          ok: wt.ok,
+          query: focusedQuery,
+          category,
+          fetchedAt: wt.fetchedAt,
+          lastUpdatedLabel: formatReadableTimestamp(wt.fetchedAt),
+          offline: false,
+          cached: false,
+          decisionMode: 'live_api',
+          summary: wt.summary,
+          items: wt.items,
+          sources: wt.items.map((it) => ({
+            title: it.headline,
+            url: it.url,
+            source: it.source,
+            dateLabel: it.dateLabel,
+          })),
+        };
+      }
+
+      if (category === 'currency') {
+        const fx = await fetchLiveExchangeRate(rawQuery, controller.signal);
+        if (fx.ok) {
+          clearTimeout(timer);
+          const result: LiveKnowledgeSearchResult = {
+            ok: true,
+            query: focusedQuery,
+            category,
+            fetchedAt: fx.fetchedAt,
+            lastUpdatedLabel: formatReadableTimestamp(fx.fetchedAt),
+            offline: false,
+            cached: false,
+            decisionMode: 'live_api',
+            summary: fx.summary,
+            items: fx.items,
+            sources: fx.items.map((it) => ({
+              title: it.headline,
+              url: it.url,
+              source: it.source,
+              dateLabel: it.dateLabel,
+            })),
+          };
+          knowledgeCache.set(cacheKey, {
+            expiresAt: now + getCacheTtlForCategory(category),
+            result,
+          });
+          return result;
+        }
+      }
+
+      if (category === 'weather') {
+        const wx = await fetchLiveWeather(rawQuery, controller.signal);
+        if (wx.ok && wx.data) {
+          clearTimeout(timer);
+          const result: LiveKnowledgeSearchResult = {
+            ok: true,
+            query: focusedQuery,
+            category,
+            fetchedAt: wx.data.fetchedAt,
+            lastUpdatedLabel: formatReadableTimestamp(wx.data.fetchedAt),
+            offline: false,
+            cached: false,
+            decisionMode: 'live_api',
+            summary: wx.summary,
+            items: wx.items,
+            weatherData: wx.data,
+            sources: wx.items.map((it) => ({
+              title: it.headline,
+              url: it.url,
+              source: it.source,
+              dateLabel: it.dateLabel,
+            })),
+          };
+          knowledgeCache.set(cacheKey, {
+            expiresAt: now + getCacheTtlForCategory(category),
+            result,
+          });
+          return result;
+        }
+      }
+
+      if (category === 'youtube') {
+        const yt = await searchYouTubeLive({
+          query: rawQuery,
+          ai: deps.ai,
+          signal: controller.signal,
+        });
+        if (yt.ok) {
+          clearTimeout(timer);
+          const result: LiveKnowledgeSearchResult = {
+            ok: true,
+            query: yt.query,
+            category,
+            fetchedAt: yt.fetchedAt,
+            lastUpdatedLabel: formatReadableTimestamp(yt.fetchedAt),
+            offline: false,
+            cached: false,
+            decisionMode: 'live_api',
+            summary: yt.summary,
+            items: yt.items,
+            youtubeItems: yt.videos,
+            sources: yt.items.map((it) => ({
+              title: it.headline,
+              url: it.url,
+              source: it.source,
+              dateLabel: it.dateLabel,
+            })),
+          };
+          knowledgeCache.set(cacheKey, {
+            expiresAt: now + getCacheTtlForCategory(category),
+            result,
+          });
+          return result;
+        }
+      }
+    } catch {
+      // Fall through cleanly to RSS + Gemini Search grounding
+    }
+  }
 
   const rssLoader = deps.fetchRssFn ?? fetchGoogleNewsFeed;
   const collectedItems: LiveKnowledgeItem[] = [];
@@ -493,7 +662,9 @@ export async function searchLiveKnowledge(
       query: focusedQuery,
       category,
       fetchedAt,
+      lastUpdatedLabel: formatReadableTimestamp(fetchedAt),
       offline: isNetworkOrTimeout,
+      decisionMode: 'unverified',
       summary:
         'Live information is temporarily unavailable right now because trusted search sources could not be reached.',
       items: [],
@@ -521,8 +692,10 @@ export async function searchLiveKnowledge(
     query: focusedQuery,
     category,
     fetchedAt,
+    lastUpdatedLabel: formatReadableTimestamp(fetchedAt),
     offline: false,
     cached: false,
+    decisionMode: 'web_search',
     summary: combinedSummary,
     items: deduped,
     sources: deduped.map((item) => ({

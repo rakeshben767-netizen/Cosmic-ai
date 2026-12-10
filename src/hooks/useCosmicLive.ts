@@ -17,7 +17,9 @@ import {
   type CosmicState,
   type CosmicUserProfile,
   type DiagnosticLogEntry,
+  type LiveAlertRule,
   type LiveKnowledgeSearchResult,
+  type LiveSearchStatus,
   type MessageType,
   type PendingWhatsAppDraft,
   type RewardedAdRuleEvent,
@@ -210,6 +212,28 @@ const BLOCKED_MESSAGES_KEY = 'cosmic_blocked_messages_v1';
 const SAFETY_REPORTS_KEY = 'cosmic_safety_reports_v1';
 const MIC_DISCLOSURE_KEY = 'cosmic_perm_disclosure_mic_v1';
 const CONTACTS_DISCLOSURE_KEY = 'cosmic_perm_disclosure_contacts_v1';
+const LIVE_ALERTS_STORAGE_KEY = 'cosmic_live_alerts_v1';
+
+function loadLiveAlertsFromStorage(): LiveAlertRule[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LIVE_ALERTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as LiveAlertRule[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLiveAlertsToStorage(rules: LiveAlertRule[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LIVE_ALERTS_STORAGE_KEY, JSON.stringify(rules));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadBooleanStorageFlag(key: string): boolean {
   if (typeof window === 'undefined') return false;
@@ -391,6 +415,8 @@ export function useCosmicLive() {
   );
   const [liveVoiceOutputEnabled, setLiveVoiceOutputEnabled] = useState<boolean>(true);
   const [isChatResponding, setIsChatResponding] = useState<boolean>(false);
+  const [streamingReply, setStreamingReply] = useState<string | null>(null);
+  const [liveSearchStatus, setLiveSearchStatus] = useState<LiveSearchStatus | null>(null);
   const recentSessions: ConversationSessionRecord[] = unifiedConversations.map(
     conversationToSessionRecord,
   );
@@ -398,6 +424,7 @@ export function useCosmicLive() {
   const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLogEntry[]>([]);
   const [speakerTestResult, setSpeakerTestResult] = useState<string | null>(null);
   const [liveKnowledge, setLiveKnowledge] = useState<LiveKnowledgeSearchResult | null>(null);
+  const [liveAlerts, setLiveAlerts] = useState<LiveAlertRule[]>(() => loadLiveAlertsFromStorage());
   const [unityAdsSnapshot, setUnityAdsSnapshot] = useState<UnityAdsSnapshot | null>(null);
   const [adSnackbarMessage, setAdSnackbarMessage] = useState<string | null>(null);
   const [pendingPowerOnUnlock, setPendingPowerOnUnlock] = useState<boolean>(false);
@@ -2568,6 +2595,8 @@ export function useCosmicLive() {
 
       setErrorMessage(null);
       setLiveKnowledge(null);
+      setStreamingReply(null);
+      setLiveSearchStatus(null);
 
       // Add typed message immediately into active mode's TEXT bucket
       appendTranscript('user', trimmed, 'TEXT');
@@ -2623,6 +2652,184 @@ export function useCosmicLive() {
         const candidateBases =
           base && !isPackagedApkOrigin() ? [base, ''] : [base, base];
 
+        const handleClientToolsAndSpeech = async (
+          replyText: string,
+          replyMode: CosmicMode,
+          knowledgeData?: LiveKnowledgeSearchResult | null,
+          toolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>,
+        ) => {
+          if (knowledgeData) {
+            setLiveKnowledge(knowledgeData);
+          }
+
+          appendTranscript('cosmic', replyText, 'AI_RESPONSE');
+
+          if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+            const bridge = getCosmicNativeBridge();
+            for (const call of toolCalls) {
+              const callArgs = call.args || {};
+              if (
+                (call.name === 'callContact' || call.name === 'makeCall') &&
+                callArgs.confirmed !== true
+              ) {
+                const label =
+                  typeof callArgs.contactName === 'string' && callArgs.contactName.trim()
+                    ? callArgs.contactName.trim()
+                    : typeof callArgs.phoneNumber === 'string'
+                      ? callArgs.phoneNumber.trim()
+                      : 'Contact';
+                setPendingActionConfirmation({
+                  id: `conf_${Date.now()}`,
+                  toolName: call.name as SafeActionName,
+                  title: `Confirm Call to ${label}`,
+                  description: `Cosmic prepared a phone call request for ${label}. Tap Confirm to open the dialer / place the call.`,
+                  args: callArgs,
+                  sensitiveCategory: 'call',
+                  createdAt: Date.now(),
+                });
+                continue;
+              }
+              const toolRes = await executeSafeToolCall(
+                call.name,
+                callArgs,
+                bridge,
+                activeModeAtSend,
+              );
+              if (toolRes.pendingDraft) setPendingWhatsAppDraft(toolRes.pendingDraft);
+              else if (toolRes.clearDraft) setPendingWhatsAppDraft(null);
+              if (toolRes.pendingConfirmation) {
+                setPendingActionConfirmation(toolRes.pendingConfirmation);
+              }
+              setActionLogs((prev) => [toolRes.logEntry, ...prev].slice(0, 30));
+            }
+          }
+
+          if (voiceOutputEnabledRef.current) {
+            void speakTextReplyViaTts(replyText, replyMode);
+          }
+        };
+
+        // 1. Try real-time SSE streaming endpoint (/api/chat/stream) first
+        let streamHandled = false;
+        try {
+          const streamBase = candidateBases[0];
+          const streamRes = await fetch(`${streamBase}/api/chat/stream`, {
+            method: 'POST',
+            headers: reqHeaders,
+            body: requestBody,
+          });
+          const contentType = streamRes.headers.get('content-type') || '';
+          if (streamRes.ok && contentType.includes('text/event-stream') && streamRes.body) {
+            const reader = streamRes.body.getReader();
+            const decoder = new TextDecoder();
+            let sseBuffer = '';
+            let streamedAccum = '';
+            let latestStreamKnowledge: LiveKnowledgeSearchResult | null = null;
+            let donePayload: {
+              reply?: string;
+              mode?: CosmicMode;
+              liveKnowledge?: LiveKnowledgeSearchResult | null;
+              clientToolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+            } | null = null;
+            let sseError: string | null = null;
+
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              sseBuffer += decoder.decode(value, { stream: true });
+              const frames = sseBuffer.split('\n\n');
+              sseBuffer = frames.pop() ?? '';
+              for (const frame of frames) {
+                const line = frame
+                  .split('\n')
+                  .find((l) => l.startsWith('data: '));
+                if (!line) continue;
+                try {
+                  const ev = JSON.parse(line.slice(6)) as {
+                    type?: string;
+                    phase?: LiveSearchStatus['phase'];
+                    category?: string;
+                    query?: string;
+                    message?: string;
+                    timestamp?: string;
+                    liveKnowledge?: LiveKnowledgeSearchResult | null;
+                    text?: string;
+                    reply?: string;
+                    mode?: CosmicMode;
+                    clientToolCalls?: Array<{
+                      id: string;
+                      name: string;
+                      args: Record<string, unknown>;
+                    }>;
+                    error?: string;
+                  };
+                  if (ev.type === 'status' && ev.message) {
+                    setLiveSearchStatus({
+                      phase: ev.phase || 'searching',
+                      category: ev.category || 'general',
+                      query: ev.query || trimmed,
+                      message: ev.message,
+                      timestamp: ev.timestamp || new Date().toISOString(),
+                    });
+                  } else if (ev.type === 'sources' && ev.liveKnowledge) {
+                    latestStreamKnowledge = ev.liveKnowledge;
+                    setLiveKnowledge(ev.liveKnowledge);
+                  } else if (ev.type === 'chunk' && typeof ev.text === 'string') {
+                    streamedAccum += ev.text;
+                    setStreamingReply(streamedAccum);
+                  } else if (ev.type === 'done') {
+                    donePayload = ev;
+                  } else if (ev.type === 'error' && ev.error) {
+                    sseError = ev.error;
+                  }
+                } catch {
+                  // Ignore malformed SSE frame
+                }
+              }
+            }
+
+            if (donePayload?.reply) {
+              const rttMs = Math.max(1, Date.now() - startedAt);
+              setDiagnostics((prev) => ({ ...prev, backendLatencyMs: rttMs }));
+              setStreamingReply(null);
+              setLiveSearchStatus(null);
+              await handleClientToolsAndSpeech(
+                donePayload.reply,
+                donePayload.mode || activeModeAtSend,
+                donePayload.liveKnowledge ?? latestStreamKnowledge,
+                donePayload.clientToolCalls,
+              );
+              streamHandled = true;
+            } else if (streamedAccum.trim()) {
+              const rttMs = Math.max(1, Date.now() - startedAt);
+              setDiagnostics((prev) => ({ ...prev, backendLatencyMs: rttMs }));
+              setStreamingReply(null);
+              setLiveSearchStatus(null);
+              await handleClientToolsAndSpeech(
+                streamedAccum.trim(),
+                activeModeAtSend,
+                latestStreamKnowledge,
+              );
+              streamHandled = true;
+            } else if (sseError) {
+              addLog('warn', 'network', `Stream ended early, falling back to /api/chat: ${sseError}`);
+            }
+          }
+        } catch (streamErr) {
+          addLog(
+            'warn',
+            'network',
+            `SSE stream unavailable (${streamErr instanceof Error ? streamErr.message : String(streamErr)}), using /api/chat.`,
+          );
+        }
+
+        if (streamHandled) {
+          return;
+        }
+        setStreamingReply(null);
+        setLiveSearchStatus(null);
+
+        // 2. Standard JSON fallback (/api/chat)
         for (let attempt = 0; attempt < candidateBases.length; attempt++) {
           const targetBase = candidateBases[attempt];
           res = await fetch(`${targetBase}/api/chat`, {
@@ -2666,47 +2873,12 @@ export function useCosmicLive() {
           return;
         }
 
-        if (data.liveKnowledge) {
-          setLiveKnowledge(data.liveKnowledge);
-        }
-
-        appendTranscript('cosmic', data.reply, 'AI_RESPONSE');
-
-        if (Array.isArray(data.clientToolCalls) && data.clientToolCalls.length > 0) {
-          const bridge = getCosmicNativeBridge();
-          for (const call of data.clientToolCalls) {
-            const callArgs = call.args || {};
-            if ((call.name === 'callContact' || call.name === 'makeCall') && callArgs.confirmed !== true) {
-              const label =
-                typeof callArgs.contactName === 'string' && callArgs.contactName.trim()
-                  ? callArgs.contactName.trim()
-                  : typeof callArgs.phoneNumber === 'string'
-                    ? callArgs.phoneNumber.trim()
-                    : 'Contact';
-              setPendingActionConfirmation({
-                id: `conf_${Date.now()}`,
-                toolName: call.name as SafeActionName,
-                title: `Confirm Call to ${label}`,
-                description: `Cosmic prepared a phone call request for ${label}. Tap Confirm to open the dialer / place the call.`,
-                args: callArgs,
-                sensitiveCategory: 'call',
-                createdAt: Date.now(),
-              });
-              continue;
-            }
-            const toolRes = await executeSafeToolCall(call.name, callArgs, bridge, activeModeAtSend);
-            if (toolRes.pendingDraft) setPendingWhatsAppDraft(toolRes.pendingDraft);
-            else if (toolRes.clearDraft) setPendingWhatsAppDraft(null);
-            if (toolRes.pendingConfirmation) {
-              setPendingActionConfirmation(toolRes.pendingConfirmation);
-            }
-            setActionLogs((prev) => [toolRes.logEntry, ...prev].slice(0, 30));
-          }
-        }
-
-        if (voiceOutputEnabledRef.current) {
-          void speakTextReplyViaTts(data.reply, data.mode || activeModeAtSend);
-        }
+        await handleClientToolsAndSpeech(
+          data.reply,
+          data.mode || activeModeAtSend,
+          data.liveKnowledge,
+          data.clientToolCalls,
+        );
       } catch (err) {
         const msg =
           err instanceof Error
@@ -2716,6 +2888,8 @@ export function useCosmicLive() {
         addLog('error', 'network', msg);
       } finally {
         setIsChatResponding(false);
+        setStreamingReply(null);
+        setLiveSearchStatus(null);
       }
     },
     [
@@ -3325,9 +3499,190 @@ export function useCosmicLive() {
         setLiveKnowledge(offlineResult);
         addLog('warn', 'knowledge', `Live search offline/failed: ${offlineResult.error}`);
         return offlineResult;
+      } finally {
+        setLiveSearchStatus(null);
       }
     },
     [addLog, recordQuotaDelta],
+  );
+
+  const runLiveEngineSearch = useCallback(
+    async (
+      route: 'search' | 'weather' | 'sports' | 'youtube' | 'currency' | 'world-time',
+      query: string,
+    ): Promise<LiveKnowledgeSearchResult> => {
+      const trimmed = query.trim();
+      if (!trimmed) {
+        return {
+          ok: false,
+          query: '',
+          category: route,
+          fetchedAt: new Date().toISOString(),
+          offline: false,
+          summary: 'Please enter a query first.',
+          items: [],
+          sources: [],
+        };
+      }
+      if (route === 'search') {
+        return runLiveKnowledgeSearch(trimmed, 'breaking');
+      }
+      const categoryMap: Record<string, string> = {
+        weather: 'weather',
+        sports: 'sports',
+        youtube: 'youtube',
+        currency: 'currency',
+        'world-time': 'world-time',
+      };
+      return runLiveKnowledgeSearch(trimmed, categoryMap[route] || 'general');
+    },
+    [runLiveKnowledgeSearch],
+  );
+
+  const refreshLiveAlerts = useCallback(async () => {
+    const bridge = getCosmicNativeBridge();
+    if (bridge?.getLiveAlerts) {
+      const nativeRules = await bridge.getLiveAlerts();
+      if (Array.isArray(nativeRules)) {
+        setLiveAlerts(nativeRules);
+        saveLiveAlertsToStorage(nativeRules);
+        return nativeRules;
+      }
+    }
+    return loadLiveAlertsFromStorage();
+  }, []);
+
+  const addLiveAlert = useCallback(
+    async (payload: {
+      category: LiveAlertRule['category'];
+      title: string;
+      query: string;
+      city?: string;
+      intervalMinutes: number;
+    }) => {
+      const bridge = getCosmicNativeBridge();
+      if (bridge?.scheduleLiveAlert) {
+        const res = await bridge.scheduleLiveAlert(
+          payload.category,
+          payload.title,
+          payload.query,
+          payload.city || '',
+          payload.intervalMinutes,
+        );
+        if (res.ok) {
+          await refreshLiveAlerts();
+        }
+        return res;
+      }
+
+      const rule: LiveAlertRule = {
+        id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        category: payload.category,
+        title: payload.title.trim() || payload.query.trim(),
+        query: payload.query.trim(),
+        city: payload.city?.trim() || undefined,
+        intervalMinutes: Math.max(15, payload.intervalMinutes || 60),
+        enabled: true,
+        createdAt: Date.now(),
+        lastCheckedAt: null,
+        lastAlertAt: null,
+        lastSummary: null,
+      };
+      setLiveAlerts((prev) => {
+        const next = [rule, ...prev].slice(0, 20);
+        saveLiveAlertsToStorage(next);
+        return next;
+      });
+      return { ok: true, message: `Saved alert "${rule.title}" (every ${rule.intervalMinutes}m).` };
+    },
+    [refreshLiveAlerts],
+  );
+
+  const toggleLiveAlert = useCallback(
+    async (alertId: string, enabled: boolean) => {
+      const bridge = getCosmicNativeBridge();
+      if (bridge?.toggleLiveAlert) {
+        await bridge.toggleLiveAlert(alertId, enabled);
+        await refreshLiveAlerts();
+        return;
+      }
+      setLiveAlerts((prev) => {
+        const next = prev.map((a) => (a.id === alertId ? { ...a, enabled } : a));
+        saveLiveAlertsToStorage(next);
+        return next;
+      });
+    },
+    [refreshLiveAlerts],
+  );
+
+  const deleteLiveAlert = useCallback(
+    async (alertId: string) => {
+      const bridge = getCosmicNativeBridge();
+      if (bridge?.deleteLiveAlert) {
+        await bridge.deleteLiveAlert(alertId);
+        await refreshLiveAlerts();
+        return;
+      }
+      setLiveAlerts((prev) => {
+        const next = prev.filter((a) => a.id !== alertId);
+        saveLiveAlertsToStorage(next);
+        return next;
+      });
+    },
+    [refreshLiveAlerts],
+  );
+
+  const runLiveAlertNow = useCallback(
+    async (alertId: string) => {
+      const bridge = getCosmicNativeBridge();
+      if (bridge?.runLiveAlertNow) {
+        const res = await bridge.runLiveAlertNow(alertId);
+        await refreshLiveAlerts();
+        return res;
+      }
+      const rule = liveAlerts.find((a) => a.id === alertId);
+      if (!rule) return { ok: false, message: 'Alert rule not found.' };
+      const base = resolveHttpBaseUrl(backendUrlRef.current);
+      try {
+        const idToken = await getCurrentUserIdToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        const res = await fetch(`${base}/api/live/alert-check`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            category: rule.category,
+            query: rule.query,
+            city: rule.city,
+          }),
+        });
+        const { parsed } = await safeParseJsonResponse<{
+          ok?: boolean;
+          headline?: string;
+          summary?: string;
+          fetchedAt?: string;
+          error?: string;
+        }>(res, 'Live Alert Check');
+        const nowIso = parsed?.fetchedAt || new Date().toISOString();
+        const summary = parsed?.summary || parsed?.error || 'Check failed';
+        setLiveAlerts((prev) => {
+          const next = prev.map((a) =>
+            a.id === alertId
+              ? { ...a, lastCheckedAt: nowIso, lastAlertAt: parsed?.ok ? nowIso : a.lastAlertAt, lastSummary: summary }
+              : a,
+          );
+          saveLiveAlertsToStorage(next);
+          return next;
+        });
+        return { ok: Boolean(parsed?.ok), message: summary };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Alert check failed.',
+        };
+      }
+    },
+    [liveAlerts, refreshLiveAlerts],
   );
 
   const testSpeaker = useCallback(async () => {
@@ -3496,7 +3851,11 @@ export function useCosmicLive() {
       } catch {
         // ignore storage errors
       }
-      setBackendUrlState(cleaned || (isPackagedApkOrigin() ? DEFAULT_ANDROID_BACKEND_URL : ''));
+      const resolved = cleaned || (isPackagedApkOrigin() ? DEFAULT_ANDROID_BACKEND_URL : '');
+      setBackendUrlState(resolved);
+      if (resolved) {
+        void getCosmicNativeBridge()?.setBackendUrl?.(resolved);
+      }
       addLog(
         'info',
         'bridge',
@@ -3580,14 +3939,18 @@ export function useCosmicLive() {
 
   const refreshAutomationData = useCallback(async () => {
     const bridge = getCosmicNativeBridge();
-    if (!bridge) return;
+    if (!bridge) {
+      await refreshLiveAlerts();
+      return;
+    }
     const [status, history] = await Promise.all([
       bridge.getAutomationStatus ? bridge.getAutomationStatus() : Promise.resolve(null),
       bridge.getAutomationHistory ? bridge.getAutomationHistory() : Promise.resolve([]),
+      refreshLiveAlerts(),
     ]);
     if (status) setAutomationStatus(status);
     if (Array.isArray(history)) setAutomationHistory(history);
-  }, []);
+  }, [refreshLiveAlerts]);
 
   const stopAllAutomation = useCallback(async () => {
     const bridge = getCosmicNativeBridge();
@@ -4325,6 +4688,8 @@ export function useCosmicLive() {
     voiceOutputEnabled,
     liveVoiceOutputEnabled,
     isChatResponding,
+    streamingReply,
+    liveSearchStatus,
     features,
     pendingWhatsAppDraft,
     pendingActionConfirmation,
@@ -4342,6 +4707,7 @@ export function useCosmicLive() {
     diagnostics,
     speakerTestResult,
     liveKnowledge,
+    liveAlerts,
     unityAdsSnapshot,
     adSnackbarMessage,
     pendingPowerOnUnlock,
@@ -4409,6 +4775,12 @@ export function useCosmicLive() {
     deleteAccountAndData,
     updateFeatures,
     runLiveKnowledgeSearch,
+    runLiveEngineSearch,
+    refreshLiveAlerts,
+    addLiveAlert,
+    toggleLiveAlert,
+    deleteLiveAlert,
+    runLiveAlertNow,
     clearLiveKnowledge: () => setLiveKnowledge(null),
     confirmWhatsAppDraft,
     dismissWhatsAppDraft,

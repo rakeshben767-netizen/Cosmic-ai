@@ -81,6 +81,8 @@ export default function App() {
     voiceOutputEnabled,
     liveVoiceOutputEnabled,
     isChatResponding,
+    streamingReply,
+    liveSearchStatus,
     features,
     pendingWhatsAppDraft,
     pendingActionConfirmation,
@@ -98,6 +100,7 @@ export default function App() {
     diagnostics,
     speakerTestResult,
     liveKnowledge,
+    liveAlerts,
     unityAdsSnapshot,
     adSnackbarMessage,
     pendingPowerOnUnlock,
@@ -154,6 +157,11 @@ export default function App() {
     deleteAccountAndData,
     updateFeatures,
     runLiveKnowledgeSearch,
+    runLiveEngineSearch,
+    addLiveAlert,
+    toggleLiveAlert,
+    deleteLiveAlert,
+    runLiveAlertNow,
     clearLiveKnowledge,
     confirmWhatsAppDraft,
     dismissWhatsAppDraft,
@@ -961,6 +969,8 @@ export default function App() {
             messages={transcripts}
             mode={mode}
             isResponding={isChatResponding}
+            streamingReply={streamingReply}
+            liveSearchStatus={liveSearchStatus}
             liveKnowledge={liveKnowledge}
             blockedMessageIds={blockedMessageIds}
             onClearLiveKnowledge={clearLiveKnowledge}
@@ -1271,6 +1281,8 @@ export default function App() {
         hasNativeBridge={bridgeRuntime.hasNativeBridge}
         automationStatus={automationStatus}
         automationHistory={automationHistory}
+        liveKnowledge={liveKnowledge}
+        liveAlerts={liveAlerts}
         onRunSafeAction={runManualSafeAction}
         onStopAllAutomation={stopAllAutomation}
         onStartBackgroundAssistant={async (showOverlay) => {
@@ -1280,6 +1292,11 @@ export default function App() {
         onOpenNativeControlCenter={openAutomationControlCenter}
         onClearHistory={clearNativeAutomationHistory}
         onUpdateBlockedApps={updateBlockedApps}
+        onRunLiveEngineSearch={runLiveEngineSearch}
+        onAddLiveAlert={addLiveAlert}
+        onToggleLiveAlert={toggleLiveAlert}
+        onDeleteLiveAlert={deleteLiveAlert}
+        onRunLiveAlertNow={runLiveAlertNow}
         onRefresh={refreshAutomationData}
       />
 

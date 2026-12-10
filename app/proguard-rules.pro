@@ -3,6 +3,8 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -keep class com.cosmicai.automation.** { *; }
+-keep class com.cosmicai.livedata.** { *; }
+-keep class * extends androidx.work.CoroutineWorker { *; }
 -keep class com.cosmicai.ui.** { *; }
 -keep class com.cosmicai.ads.** { *; }
 -keep class com.unity3d.ads.** { *; }

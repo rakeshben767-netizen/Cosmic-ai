@@ -17,6 +17,7 @@ import {
 import type {
   CosmicMode,
   LiveKnowledgeSearchResult,
+  LiveSearchStatus,
   TranscriptEntry,
 } from '../types/cosmic.ts';
 import { getCosmicNativeBridge } from '../utils/androidBridge.ts';
@@ -26,6 +27,8 @@ interface ChatThreadProps {
   messages: TranscriptEntry[];
   mode: CosmicMode;
   isResponding: boolean;
+  streamingReply?: string | null;
+  liveSearchStatus?: LiveSearchStatus | null;
   liveKnowledge: LiveKnowledgeSearchResult | null;
   blockedMessageIds?: Set<string>;
   onClearLiveKnowledge: () => void;
@@ -82,6 +85,8 @@ export function ChatThread({
   messages,
   mode,
   isResponding,
+  streamingReply,
+  liveSearchStatus,
   liveKnowledge,
   blockedMessageIds,
   onClearLiveKnowledge,
@@ -108,7 +113,14 @@ export function ChatThread({
       container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
     }
     bottomAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, lastMessage?.text, isResponding, liveKnowledge?.fetchedAt]);
+  }, [
+    messages.length,
+    lastMessage?.text,
+    streamingReply,
+    liveSearchStatus?.phase,
+    isResponding,
+    liveKnowledge?.fetchedAt,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -381,16 +393,24 @@ export function ChatThread({
               );
             })}
 
-            {/* Live Search Sources Shown Only Inside Active Search Conversation */}
-            {liveKnowledge && liveKnowledge.items.length > 0 && (
+            {/* Live Search Sources, Weather & YouTube Cards */}
+            {liveKnowledge &&
+              (liveKnowledge.items.length > 0 ||
+                Boolean(liveKnowledge.weatherData) ||
+                Boolean(liveKnowledge.youtubeItems?.length)) && (
               <div
                 data-testid="live-knowledge-card"
-                className="w-full rounded-xl border border-sky-400/25 bg-[#0a1222]/85 px-3 py-2.5 text-xs shadow-lg"
+                className="w-full space-y-2 rounded-xl border border-sky-400/25 bg-[#0a1222]/85 px-3 py-2.5 text-xs shadow-lg"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 font-semibold text-sky-300">
-                    <Globe className="h-3.5 w-3.5" />
-                    Sources for &ldquo;{liveKnowledge.query}&rdquo; ({liveKnowledge.items[0].dateLabel})
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex flex-wrap items-center gap-1.5 font-semibold text-sky-300">
+                    <Globe className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Sources for &ldquo;{liveKnowledge.query}&rdquo;
+                    </span>
+                    <span className="font-mono text-[10px] font-normal text-slate-400">
+                      · {liveKnowledge.lastUpdatedLabel || liveKnowledge.items[0]?.dateLabel || liveKnowledge.fetchedAt.slice(0, 16).replace('T', ' ')}
+                    </span>
                   </span>
                   <button
                     type="button"
@@ -401,26 +421,116 @@ export function ChatThread({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {liveKnowledge.items.slice(0, 3).map((item, idx) => (
-                    <a
-                      key={`${item.url}-${idx}`}
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-white/12 bg-[#121a2d] px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-400/50 hover:text-white"
-                    >
-                      <span className="truncate">
-                        {item.source}: {item.headline}
+
+                {liveKnowledge.weatherData && (
+                  <div className="rounded-lg border border-cyan-400/25 bg-[#0e1a30] px-2.5 py-2 text-[11px] text-slate-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-cyan-200">
+                        {liveKnowledge.weatherData.city}, {liveKnowledge.weatherData.country}
                       </span>
-                      <ExternalLink className="h-3 w-3 shrink-0 text-sky-400" />
-                    </a>
-                  ))}
+                      <span className="font-mono font-bold text-white">
+                        {liveKnowledge.weatherData.temperatureC}°C · {liveKnowledge.weatherData.condition}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-300">
+                      <span>Feels {liveKnowledge.weatherData.feelsLikeC}°C</span>
+                      <span>Humidity {liveKnowledge.weatherData.humidityPercent}%</span>
+                      <span>Wind {liveKnowledge.weatherData.windKmh} km/h</span>
+                      <span>Today Rain {liveKnowledge.weatherData.rainChanceTodayPercent}%</span>
+                      <span>
+                        Tomorrow {liveKnowledge.weatherData.tomorrowMinC}–{liveKnowledge.weatherData.tomorrowMaxC}°C (Rain {liveKnowledge.weatherData.rainChanceTomorrowPercent}%)
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {liveKnowledge.youtubeItems && liveKnowledge.youtubeItems.length > 0 && (
+                  <div className="space-y-1.5">
+                    {liveKnowledge.youtubeItems.slice(0, 4).map((video) => (
+                      <div
+                        key={video.videoId}
+                        className="flex items-start justify-between gap-2 rounded-lg border border-rose-400/20 bg-[#151226] p-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <a
+                            href={video.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block truncate font-semibold text-slate-100 hover:text-sky-300"
+                          >
+                            {video.isShort ? '[Short] ' : ''}
+                            {video.title}
+                          </a>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {video.channelTitle}
+                            {video.publishedAt ? ` · ${video.publishedAt.slice(0, 10)}` : ''}
+                          </div>
+                          {video.summary && (
+                            <p className="mt-1 line-clamp-2 text-[10.5px] text-slate-300">
+                              {video.summary}
+                            </p>
+                          )}
+                        </div>
+                        <a
+                          href={video.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 rounded-md border border-rose-400/40 bg-rose-500/20 px-2 py-1 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/35"
+                        >
+                          Watch
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {liveKnowledge.items.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {liveKnowledge.items.slice(0, 4).map((item, idx) => (
+                      <a
+                        key={`${item.url}-${idx}`}
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-white/12 bg-[#121a2d] px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-400/50 hover:text-white"
+                      >
+                        <span className="truncate">
+                          {item.source}: {item.headline}
+                        </span>
+                        <ExternalLink className="h-3 w-3 shrink-0 text-sky-400" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isResponding && streamingReply && (
+              <div
+                data-testid="chat-streaming-bubble"
+                className="flex flex-col items-start"
+              >
+                <div
+                  className={`relative max-w-[90%] rounded-2xl rounded-bl-sm border px-3.5 py-2.5 text-sm leading-relaxed shadow-md sm:max-w-[82%] ${
+                    isBadmash
+                      ? 'border-rose-500/40 bg-gradient-to-br from-[#230b19]/92 via-[#190b24]/90 to-[#11081b]/95 text-rose-50'
+                      : 'border-sky-400/35 bg-gradient-to-br from-[#0b1830]/92 via-[#091326]/90 to-[#080f1e]/95 text-slate-50'
+                  }`}
+                >
+                  <div className="mb-1 flex items-center gap-2 font-mono text-[11px]">
+                    <span className={isBadmash ? 'font-semibold text-rose-300' : 'font-semibold text-sky-300'}>
+                      {isBadmash ? 'Cosmic · Badmash' : 'Cosmic'}
+                    </span>
+                    <span className="text-[10px] text-emerald-300">· Live Streaming</span>
+                  </div>
+                  <p className="select-text break-words whitespace-pre-wrap text-[13.5px] leading-relaxed sm:text-[14px]">
+                    {streamingReply}
+                  </p>
                 </div>
               </div>
             )}
 
-            {isResponding && (
+            {isResponding && !streamingReply && (
               <div
                 data-testid="chat-loading-indicator"
                 role="status"
@@ -455,8 +565,8 @@ export function ChatThread({
                       }`}
                     />
                   </span>
-                  <span className="animate-[pulse_1.8s_ease-in-out_infinite] text-[12px] font-medium tracking-wide motion-reduce:animate-none">
-                    Cosmic is thinking...
+                  <span className="text-[12px] font-medium tracking-wide">
+                    {liveSearchStatus?.message || 'Cosmic is thinking...'}
                   </span>
                 </div>
               </div>

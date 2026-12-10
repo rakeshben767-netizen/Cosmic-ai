@@ -279,6 +279,60 @@ export interface ToolResponsePayload {
   response: Record<string, unknown>;
 }
 
+export interface YouTubeLiveItem {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  description: string;
+  publishedAt: string | null;
+  url: string;
+  thumbnailUrl: string;
+  isShort?: boolean;
+  summary?: string;
+}
+
+export interface WeatherForecastData {
+  city: string;
+  region?: string;
+  country: string;
+  latitude: number;
+  longitude: number;
+  temperatureC: number;
+  feelsLikeC: number;
+  humidityPercent: number;
+  windKmh: number;
+  condition: string;
+  rainChanceTodayPercent: number;
+  rainChanceTomorrowPercent: number;
+  tomorrowCondition: string;
+  tomorrowMaxC: number;
+  tomorrowMinC: number;
+  fetchedAt: string;
+  sourceUrl: string;
+}
+
+export interface LiveAlertRule {
+  id: string;
+  category: 'weather' | 'news' | 'sports' | 'custom';
+  title: string;
+  query: string;
+  city?: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  createdAt: number;
+  lastCheckedAt?: string | null;
+  lastAlertAt?: string | null;
+  lastSummary?: string | null;
+}
+
+export interface LiveSearchStatus {
+  phase: 'idle' | 'detecting' | 'searching' | 'verifying' | 'done' | 'error';
+  category: string;
+  query: string;
+  message: string;
+  timestamp: string;
+}
+
 export interface LiveKnowledgeItem {
   headline: string;
   source: string;
@@ -295,11 +349,15 @@ export interface LiveKnowledgeSearchResult {
   query: string;
   category: string;
   fetchedAt: string;
+  lastUpdatedLabel?: string;
   offline: boolean;
   cached?: boolean;
+  decisionMode?: 'live_api' | 'web_search' | 'internal_ai' | 'unverified';
   summary: string;
   items: LiveKnowledgeItem[];
   sources: Array<{ title: string; url: string; source: string; dateLabel: string }>;
+  youtubeItems?: YouTubeLiveItem[];
+  weatherData?: WeatherForecastData | null;
   error?: string;
 }
 

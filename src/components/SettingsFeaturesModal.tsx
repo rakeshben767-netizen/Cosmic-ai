@@ -70,7 +70,7 @@ const OPTIONAL_FEATURE_ITEMS: Array<{
   {
     key: 'rapBattle',
     label: 'Rap Battle Mode',
-    description: '100+ word rhythmic Mumbai rap battles at 1.5x tempo with context-aware replies.',
+    description: '100+ word rhythmic Mumbai rap battles at normal steady tempo with unlimited sharp logic.',
   },
   {
     key: 'roastBattle',
@@ -108,10 +108,15 @@ const RAP_BATTLE_STYLES: Array<{ value: RapBattleStyle; label: string }> = [
 ];
 
 const SEARCH_CATEGORIES = [
-  { value: 'breaking', label: 'Breaking' },
-  { value: 'finance-prices', label: 'Gold & Market Prices' },
+  { value: 'breaking', label: 'Breaking News' },
+  { value: 'finance-prices', label: 'Gold, Stocks & Markets' },
   { value: 'sports', label: 'IPL & Live Sports' },
   { value: 'weather', label: 'Live Weather' },
+  { value: 'youtube', label: 'YouTube Intelligence' },
+  { value: 'currency', label: 'Currency FX Rates' },
+  { value: 'world-time', label: 'World Time Zones' },
+  { value: 'traffic', label: 'Traffic & Routes' },
+  { value: 'products', label: 'Product Prices' },
   { value: 'india', label: 'India' },
   { value: 'maharashtra-mumbai', label: 'Maharashtra & Mumbai' },
   { value: 'ai', label: 'AI & Tech' },

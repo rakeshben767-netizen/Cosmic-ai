@@ -2,6 +2,8 @@ package com.cosmicai.ui
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,8 +34,10 @@ import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SkipNext
@@ -87,6 +91,12 @@ import com.cosmicai.automation.PermissionManager
 import com.cosmicai.automation.PhoneControlManager
 import com.cosmicai.automation.ScreenUnderstandingManager
 import com.cosmicai.automation.VoiceCommandProcessor
+import com.cosmicai.livedata.LiveAlertRuleConfig
+import com.cosmicai.livedata.LiveEngineResult
+import com.cosmicai.livedata.LiveSearchManager
+import com.cosmicai.livedata.NotificationAlertManager
+import com.cosmicai.livedata.SourceVerificationManager
+import com.cosmicai.livedata.YouTubeSearchManager
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -298,7 +308,7 @@ fun CosmicAutomationScreen(
                 )
             }
 
-            val tabs = listOf("Controls", "Permissions", "History (${history.size})", "Safety & Notes")
+            val tabs = listOf("Controls", "Live", "Access", "History (${history.size})", "Safety")
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = CosmicPalette.CardNavy,
@@ -311,7 +321,7 @@ fun CosmicAutomationScreen(
                             selectedTab = idx
                             permTick++
                         },
-                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp) }
+                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }
                     )
                 }
             }
@@ -329,20 +339,24 @@ fun CosmicAutomationScreen(
                     onRequestScreenRecordConsent = onRequestScreenRecordConsent,
                     onPickDocument = onLaunchDocumentPicker
                 )
-                1 -> PermissionsTab(
+                1 -> LiveDataAndAlertsTab(
+                    context = context,
+                    onStatus = { statusBanner = it }
+                )
+                2 -> PermissionsTab(
                     context = context,
                     snapshot = permSnapshot,
                     onRefresh = { permTick++ },
                     onRequestRuntimePerm = onRequestPermission,
                     onRequestScreenRecordConsent = onRequestScreenRecordConsent
                 )
-                2 -> HistoryTab(
+                3 -> HistoryTab(
                     history = history,
                     onClear = {
                         statusBanner = AutomationHistoryManager.clearHistory(context).message
                     }
                 )
-                3 -> SafetyAndNotesTab(
+                4 -> SafetyAndNotesTab(
                     context = context,
                     blockedApps = blockedApps,
                     newBlockedPkg = newBlockedPkg,
@@ -914,6 +928,272 @@ private fun SafetyAndNotesTab(
                             }
                             IconButton(onClick = { onDeleteNote(n.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete note", tint = CosmicPalette.DangerRed)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LiveDataAndAlertsTab(
+    context: Context,
+    onStatus: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var route by remember { mutableStateOf("weather") }
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var liveResult by remember { mutableStateOf<LiveEngineResult?>(null) }
+
+    var alertCategory by remember { mutableStateOf("weather") }
+    var alertCity by remember { mutableStateOf("Mumbai") }
+    var alertQuery by remember { mutableStateOf("") }
+    var alertIntervalMin by remember { mutableIntStateOf(60) }
+    var alerts by remember { mutableStateOf<List<LiveAlertRuleConfig>>(NotificationAlertManager.getAlerts(context)) }
+
+    val routeOptions = listOf(
+        "weather" to "Weather",
+        "sports" to "Sports",
+        "youtube" to "YouTube",
+        "breaking" to "News",
+        "currency" to "FX Rate",
+        "world-time" to "World Time"
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CosmicPalette.CardNavy),
+                border = BorderStroke(1.dp, CosmicPalette.BorderSubtle)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Public, contentDescription = null, tint = CosmicPalette.CyanAccent)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Live Data & Intelligence Engine", style = MaterialTheme.typography.titleMedium)
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        routeOptions.forEach { (key, label) ->
+                            FilterChip(
+                                selected = route == key,
+                                onClick = { route = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Mumbai weather, IPL score, USD to INR...") },
+                            singleLine = true
+                        )
+                        Button(
+                            onClick = {
+                                val q = query.trim()
+                                if (q.isEmpty() || searching) return@Button
+                                searching = true
+                                scope.launch {
+                                    val (res, ver) = LiveSearchManager.search(context, q, route)
+                                    liveResult = res
+                                    onStatus(if (res.ok) ver.reason else (res.error ?: res.summary))
+                                    searching = false
+                                }
+                            },
+                            enabled = query.isNotBlank() && !searching
+                        ) {
+                            Text(if (searching) "..." else "Fetch")
+                        }
+                    }
+
+                    liveResult?.let { res ->
+                        HorizontalDivider(color = CosmicPalette.BorderSubtle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (res.ok) "Verified Live Data" else "Verification Unavailable",
+                                color = if (res.ok) CosmicPalette.EmeraldOk else CosmicPalette.DangerRed,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = res.lastUpdatedLabel,
+                                color = CosmicPalette.TextMuted,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                        Text(res.summary, color = CosmicPalette.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+
+                        res.youtubeItems.take(3).forEach { yt ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(yt.title, color = CosmicPalette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(yt.channelTitle, color = CosmicPalette.TextMuted, style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(onClick = {
+                                    val openRes = YouTubeSearchManager.openInYouTube(context, yt.url)
+                                    onStatus(openRes.message)
+                                }) {
+                                    Text("Watch")
+                                }
+                            }
+                        }
+
+                        res.items.take(3).forEach { item ->
+                            if (SourceVerificationManager.isSafeHttpsLink(item.url)) {
+                                TextButton(
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(item.url)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                    }
+                                ) {
+                                    Text(
+                                        text = "${item.source}: ${item.headline}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = CosmicPalette.CyanAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CosmicPalette.CardNavy),
+                border = BorderStroke(1.dp, CosmicPalette.BorderSubtle)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = CosmicPalette.AmberBadmash)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("WorkManager Background Alerts", style = MaterialTheme.typography.titleMedium)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("weather" to "Weather", "sports" to "Cricket/Sports", "news" to "News", "custom" to "Custom")
+                            .forEach { (cat, label) ->
+                                FilterChip(
+                                    selected = alertCategory == cat,
+                                    onClick = { alertCategory = cat },
+                                    label = { Text(label) }
+                                )
+                            }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(15 to "15m", 30 to "30m", 60 to "1h", 180 to "3h").forEach { (mins, label) ->
+                            FilterChip(
+                                selected = alertIntervalMin == mins,
+                                onClick = { alertIntervalMin = mins },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    if (alertCategory == "weather") {
+                        OutlinedTextField(
+                            value = alertCity,
+                            onValueChange = { alertCity = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("City (e.g. Mumbai)") },
+                            singleLine = true
+                        )
+                    }
+                    OutlinedTextField(
+                        value = alertQuery,
+                        onValueChange = { alertQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Topic / match / weather alert query") },
+                        singleLine = true
+                    )
+                    Button(
+                        onClick = {
+                            val title = if (alertCategory == "weather") {
+                                "Weather · ${alertCity.ifBlank { "Mumbai" }}"
+                            } else {
+                                alertQuery.trim().ifBlank { "$alertCategory update" }
+                            }
+                            val res = NotificationAlertManager.scheduleAlert(
+                                context = context,
+                                category = alertCategory,
+                                title = title,
+                                query = alertQuery,
+                                city = if (alertCategory == "weather") alertCity else null,
+                                intervalMinutes = alertIntervalMin
+                            )
+                            alerts = NotificationAlertManager.getAlerts(context)
+                            alertQuery = ""
+                            onStatus(res.message)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Schedule Background Alert")
+                    }
+
+                    alerts.forEach { rule ->
+                        HorizontalDivider(color = CosmicPalette.BorderSubtle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                Text(rule.title, color = CosmicPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${rule.category.uppercase()} · Every ${rule.intervalMinutes}m",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CosmicPalette.CyanAccent
+                                )
+                                rule.lastSummary?.let {
+                                    Text(it, style = MaterialTheme.typography.labelMedium, color = CosmicPalette.TextMuted, maxLines = 2)
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val res = NotificationAlertManager.runAlertNow(context, rule.id)
+                                        alerts = NotificationAlertManager.getAlerts(context)
+                                        onStatus(res.message)
+                                    }
+                                }) {
+                                    Text("Check")
+                                }
+                                Switch(
+                                    checked = rule.enabled,
+                                    onCheckedChange = { enabled ->
+                                        val res = NotificationAlertManager.toggleAlert(context, rule.id, enabled)
+                                        alerts = NotificationAlertManager.getAlerts(context)
+                                        onStatus(res.message)
+                                    }
+                                )
+                                IconButton(onClick = {
+                                    val res = NotificationAlertManager.deleteAlert(context, rule.id)
+                                    alerts = NotificationAlertManager.getAlerts(context)
+                                    onStatus(res.message)
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete alert", tint = CosmicPalette.DangerRed)
+                                }
                             }
                         }
                     }

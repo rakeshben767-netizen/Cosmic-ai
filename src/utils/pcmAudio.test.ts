@@ -81,8 +81,8 @@ test('clampSpeechRate and computePlaybackDuration normalize bounds and chunk tim
   assert.equal(computePlaybackDuration(0, 1.2), 0);
 });
 
-test('Badmash rap detection enforces 1.5x speed for rap and 1.0x for normal speech', () => {
-  assert.equal(RAP_SPEECH_RATE, 1.5);
+test('Badmash rap detection enforces normal 1.0x speed for rap and normal speech', () => {
+  assert.equal(RAP_SPEECH_RATE, 1.0);
   assert.equal(isRapRequestText('Ek kadak rap suna bhidu'), true);
   assert.equal(isRapRequestText('rap battle shuru kar'), true);
   assert.equal(isRapRequestText('aaj gold price kya hai'), false);
@@ -96,7 +96,7 @@ test('Badmash rap detection enforces 1.5x speed for rap and 1.0x for normal spee
   assert.equal(isRapResponseText(sampleRap), true);
   assert.equal(isRapResponseText('New Delhi hai, saale.'), false);
 
-  assert.equal(resolveSpeechRateForPlayback('badmash', true), 1.5);
+  assert.equal(resolveSpeechRateForPlayback('badmash', true), 1.0);
   assert.equal(resolveSpeechRateForPlayback('badmash', false), 1.0);
   assert.equal(resolveSpeechRateForPlayback('normal', true), 1.0);
 });

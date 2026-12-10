@@ -162,16 +162,20 @@ export function VoiceChamber({
             </button>
           </div>
 
-          <div className="hidden items-center gap-2 font-mono text-xs text-slate-300 md:flex">
+          <div className="flex items-center gap-2 font-mono text-xs text-slate-300">
             <span className={`font-semibold tracking-wider ${stateColorClass}`} data-testid="cosmic-state-label">
-              {cosmicState}
+              {cosmicState === 'LISTENING'
+                ? 'Listen · Listening'
+                : cosmicState === 'SPEAKING'
+                  ? 'Speaking'
+                  : cosmicState}
             </span>
-            <span className="text-slate-600">·</span>
-            <span className="text-slate-200">
+            <span className="hidden text-slate-600 md:inline">·</span>
+            <span className="hidden text-slate-200 md:inline">
               {isBadmash ? 'Cosmic Ball · Savage Mode' : 'Cosmic Ball · Normal Mode'}
             </span>
-            <span className="text-slate-600">·</span>
-            <span className="text-slate-400">
+            <span className="hidden text-slate-600 md:inline">·</span>
+            <span className="hidden text-slate-400 md:inline">
               {isBadmash ? 'Don Voice (Charon)' : 'Voice (Zephyr)'}
             </span>
           </div>
@@ -454,6 +458,7 @@ export function VoiceChamber({
               type="button"
               disabled={!isLive && pendingPowerOnUnlock}
               onClick={onToggleMicMute}
+              data-testid="voice-speak-button"
               className={`flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-75 ${
                 isLive && isMicMuted
                   ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
@@ -464,6 +469,11 @@ export function VoiceChamber({
             >
               {isLive && isMicMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
               <span>{isLive && isMicMuted ? 'Muted' : 'Speak'}</span>
+              {cosmicState === 'LISTENING' && !isMicMuted && (
+                <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                  Listening
+                </span>
+              )}
             </button>
 
             <button

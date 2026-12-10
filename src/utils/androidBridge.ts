@@ -3,6 +3,7 @@ import type {
   AutomationHistoryEntry,
   AutomationRuntimeStatus,
   ContactLookupMatch,
+  LiveAlertRule,
   UnityAdsSnapshot,
   WhatsAppMessageState,
 } from '../types/cosmic.ts';
@@ -102,6 +103,23 @@ export interface CosmicNativeBridge {
   signInWithGoogleNative?: (webClientId: string) => Promise<NativeActionResponse>;
   notifyAuthComplete?: () => Promise<NativeActionResponse>;
   getSecurityStatus?: () => Promise<NativeSecurityStatus | null>;
+  searchLiveWeb?: (query: string, category?: string) => Promise<NativeActionResponse>;
+  getLiveWeather?: (city: string) => Promise<NativeActionResponse>;
+  getLiveSports?: (query: string) => Promise<NativeActionResponse>;
+  searchYouTubeLive?: (query: string, mode?: string) => Promise<NativeActionResponse>;
+  getRealtimeApiData?: (type: string, query: string) => Promise<NativeActionResponse>;
+  scheduleLiveAlert?: (
+    category: string,
+    title: string,
+    query: string,
+    city?: string,
+    intervalMinutes?: number,
+  ) => Promise<NativeActionResponse>;
+  getLiveAlerts?: () => Promise<LiveAlertRule[]>;
+  toggleLiveAlert?: (alertId: string, enabled: boolean) => Promise<NativeActionResponse>;
+  deleteLiveAlert?: (alertId: string) => Promise<NativeActionResponse>;
+  runLiveAlertNow?: (alertId: string) => Promise<NativeActionResponse>;
+  setBackendUrl?: (url: string) => Promise<NativeActionResponse>;
 }
 
 interface RawAndroidWebViewBridge {
@@ -154,6 +172,23 @@ interface RawAndroidWebViewBridge {
   signInWithGoogleNative?: (webClientId: string) => string;
   notifyAuthComplete?: () => string;
   getSecurityStatus?: () => string;
+  searchLiveWeb?: (query: string, category: string) => string;
+  getLiveWeather?: (city: string) => string;
+  getLiveSports?: (query: string) => string;
+  searchYouTubeLive?: (query: string, mode: string) => string;
+  getRealtimeApiData?: (type: string, query: string) => string;
+  scheduleLiveAlert?: (
+    category: string,
+    title: string,
+    query: string,
+    city: string,
+    intervalMinutes: number,
+  ) => string;
+  getLiveAlerts?: () => string;
+  toggleLiveAlert?: (alertId: string, enabled: boolean) => string;
+  deleteLiveAlert?: (alertId: string) => string;
+  runLiveAlertNow?: (alertId: string) => string;
+  setBackendUrl?: (url: string) => string;
 }
 
 interface RawCapacitorWindow {
@@ -454,6 +489,74 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
               return null;
             }
           }
+        : undefined,
+      searchLiveWeb: webViewBridge.searchLiveWeb
+        ? async (query: string, category = 'general') =>
+            safeParseBridgeJson(webViewBridge.searchLiveWeb!(query, category), 'searchLiveWeb')
+        : undefined,
+      getLiveWeather: webViewBridge.getLiveWeather
+        ? async (city: string) =>
+            safeParseBridgeJson(webViewBridge.getLiveWeather!(city), 'getLiveWeather')
+        : undefined,
+      getLiveSports: webViewBridge.getLiveSports
+        ? async (query: string) =>
+            safeParseBridgeJson(webViewBridge.getLiveSports!(query), 'getLiveSports')
+        : undefined,
+      searchYouTubeLive: webViewBridge.searchYouTubeLive
+        ? async (query: string, mode = 'search') =>
+            safeParseBridgeJson(
+              webViewBridge.searchYouTubeLive!(query, mode),
+              'searchYouTubeLive',
+            )
+        : undefined,
+      getRealtimeApiData: webViewBridge.getRealtimeApiData
+        ? async (type: string, query: string) =>
+            safeParseBridgeJson(
+              webViewBridge.getRealtimeApiData!(type, query),
+              'getRealtimeApiData',
+            )
+        : undefined,
+      scheduleLiveAlert: webViewBridge.scheduleLiveAlert
+        ? async (
+            category: string,
+            title: string,
+            query: string,
+            city = '',
+            intervalMinutes = 60,
+          ) =>
+            safeParseBridgeJson(
+              webViewBridge.scheduleLiveAlert!(category, title, query, city, intervalMinutes),
+              'scheduleLiveAlert',
+            )
+        : undefined,
+      getLiveAlerts: webViewBridge.getLiveAlerts
+        ? async () => {
+            try {
+              const parsed = JSON.parse(webViewBridge.getLiveAlerts!());
+              return Array.isArray(parsed) ? (parsed as LiveAlertRule[]) : [];
+            } catch {
+              return [];
+            }
+          }
+        : undefined,
+      toggleLiveAlert: webViewBridge.toggleLiveAlert
+        ? async (alertId: string, enabled: boolean) =>
+            safeParseBridgeJson(
+              webViewBridge.toggleLiveAlert!(alertId, Boolean(enabled)),
+              'toggleLiveAlert',
+            )
+        : undefined,
+      deleteLiveAlert: webViewBridge.deleteLiveAlert
+        ? async (alertId: string) =>
+            safeParseBridgeJson(webViewBridge.deleteLiveAlert!(alertId), 'deleteLiveAlert')
+        : undefined,
+      runLiveAlertNow: webViewBridge.runLiveAlertNow
+        ? async (alertId: string) =>
+            safeParseBridgeJson(webViewBridge.runLiveAlertNow!(alertId), 'runLiveAlertNow')
+        : undefined,
+      setBackendUrl: webViewBridge.setBackendUrl
+        ? async (url: string) =>
+            safeParseBridgeJson(webViewBridge.setBackendUrl!(url), 'setBackendUrl')
         : undefined,
     };
   }

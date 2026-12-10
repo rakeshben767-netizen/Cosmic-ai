@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeTaporiTextForSpeech } from './taporiPhonetics.ts';
 
 test('normalizeTaporiTextForSpeech converts Tapori words into unambiguous Devanagari for Badmash TTS', () => {
-  const input = 'Abe Bhidu, apun ka kadak jawab sun—jhakaas rapchik logic hai, lafda aur shaanapanti band kar!';
+  const input = 'Abe Bhidu, apun ka kadak jawab sun—jhakaas rapchik logic hai, lafda aur shaanapati band kar daaba aur dabba mat ban!';
   const normalized = normalizeTaporiTextForSpeech(input, 'badmash');
 
   assert.match(normalized, /अबे/);
@@ -13,7 +13,9 @@ test('normalizeTaporiTextForSpeech converts Tapori words into unambiguous Devana
   assert.match(normalized, /झकास/);
   assert.match(normalized, /रपचिक/);
   assert.match(normalized, /लफड़ा/);
-  assert.match(normalized, /शाणापंती/);
+  assert.match(normalized, /शाणापती/);
+  assert.match(normalized, /डाबा/);
+  assert.match(normalized, /डब्बा/);
   assert.doesNotMatch(normalized, /\bbhiru\b/i);
 });
 

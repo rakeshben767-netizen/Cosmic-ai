@@ -2,13 +2,16 @@ import { useState } from 'react';
 import {
   Activity,
   BatteryCharging,
+  Bell,
   Bot,
   Camera,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Eye,
   FileText,
   Flashlight,
+  Globe,
   History,
   Layers,
   Lock,
@@ -32,6 +35,8 @@ import type {
   AutomationHistoryEntry,
   AutomationRuntimeStatus,
   CosmicMode,
+  LiveAlertRule,
+  LiveKnowledgeSearchResult,
 } from '../types/cosmic.ts';
 
 interface AutomationCenterModalProps {
@@ -41,6 +46,8 @@ interface AutomationCenterModalProps {
   hasNativeBridge: boolean;
   automationStatus: AutomationRuntimeStatus | null;
   automationHistory: AutomationHistoryEntry[];
+  liveKnowledge: LiveKnowledgeSearchResult | null;
+  liveAlerts: LiveAlertRule[];
   onRunSafeAction: (name: string, args: Record<string, unknown>) => void;
   onStopAllAutomation: () => Promise<unknown>;
   onStartBackgroundAssistant: (showOverlay: boolean) => Promise<unknown>;
@@ -48,6 +55,20 @@ interface AutomationCenterModalProps {
   onOpenNativeControlCenter: () => Promise<unknown>;
   onClearHistory: () => Promise<unknown>;
   onUpdateBlockedApps: (packages: string[]) => Promise<unknown>;
+  onRunLiveEngineSearch?: (
+    route: 'search' | 'weather' | 'sports' | 'youtube' | 'currency' | 'world-time',
+    query: string,
+  ) => Promise<LiveKnowledgeSearchResult>;
+  onAddLiveAlert?: (payload: {
+    category: LiveAlertRule['category'];
+    title: string;
+    query: string;
+    city?: string;
+    intervalMinutes: number;
+  }) => Promise<unknown>;
+  onToggleLiveAlert?: (alertId: string, enabled: boolean) => Promise<unknown>;
+  onDeleteLiveAlert?: (alertId: string) => Promise<unknown>;
+  onRunLiveAlertNow?: (alertId: string) => Promise<unknown>;
   onRefresh: () => Promise<unknown>;
 }
 
@@ -67,6 +88,8 @@ export function AutomationCenterModal({
   hasNativeBridge,
   automationStatus,
   automationHistory,
+  liveKnowledge,
+  liveAlerts,
   onRunSafeAction,
   onStopAllAutomation,
   onStartBackgroundAssistant,
@@ -74,12 +97,30 @@ export function AutomationCenterModal({
   onOpenNativeControlCenter,
   onClearHistory,
   onUpdateBlockedApps,
+  onRunLiveEngineSearch,
+  onAddLiveAlert,
+  onToggleLiveAlert,
+  onDeleteLiveAlert,
+  onRunLiveAlertNow,
   onRefresh,
 }: AutomationCenterModalProps) {
-  const [tab, setTab] = useState<'controls' | 'permissions' | 'history' | 'safety'>('controls');
+  const [tab, setTab] = useState<'controls' | 'live' | 'permissions' | 'history' | 'safety'>(
+    'controls',
+  );
   const [commandInput, setCommandInput] = useState('');
   const [torchOn, setTorchOn] = useState(false);
   const [blockedPkgInput, setBlockedPkgInput] = useState('');
+  const [liveRoute, setLiveRoute] = useState<
+    'search' | 'weather' | 'sports' | 'youtube' | 'currency' | 'world-time'
+  >('weather');
+  const [liveQueryInput, setLiveQueryInput] = useState('');
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [alertCategory, setAlertCategory] = useState<LiveAlertRule['category']>('weather');
+  const [alertTitleInput, setAlertTitleInput] = useState('');
+  const [alertQueryInput, setAlertQueryInput] = useState('');
+  const [alertCityInput, setAlertCityInput] = useState('Mumbai');
+  const [alertInterval, setAlertInterval] = useState(60);
+  const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -250,7 +291,7 @@ export function AutomationCenterModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-4 gap-1 border-b border-white/10 bg-[#090d18] p-1.5 text-[11px]">
+        <div className="grid grid-cols-5 gap-1 border-b border-white/10 bg-[#090d18] p-1.5 text-[10.5px]">
           <button
             type="button"
             onClick={() => setTab('controls')}
@@ -263,6 +304,17 @@ export function AutomationCenterModal({
           </button>
           <button
             type="button"
+            onClick={() => setTab('live')}
+            data-testid="tab-live-alerts"
+            className={`flex items-center justify-center gap-1 rounded-lg py-2 font-semibold ${
+              tab === 'live' ? 'bg-white/12 text-white' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>Live</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('permissions')}
             className={`flex items-center justify-center gap-1 rounded-lg py-2 font-semibold ${
               tab === 'permissions'
@@ -271,7 +323,7 @@ export function AutomationCenterModal({
             }`}
           >
             <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Permissions</span>
+            <span>Access</span>
           </button>
           <button
             type="button"
@@ -281,7 +333,7 @@ export function AutomationCenterModal({
             }`}
           >
             <History className="h-3.5 w-3.5" />
-            <span>History ({automationHistory.length})</span>
+            <span>Logs ({automationHistory.length})</span>
           </button>
           <button
             type="button"
@@ -520,6 +572,266 @@ export function AutomationCenterModal({
                     <FileText className="h-3.5 w-3.5" />
                     <span>Pick File / PDF</span>
                   </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'live' && (
+            <div className="space-y-3.5">
+              {/* Real-Time Data Search Card */}
+              <div className="rounded-xl border border-white/10 bg-[#12192d] p-3">
+                <div className="mb-2 flex items-center gap-2 font-semibold text-white">
+                  <Globe className="h-4 w-4 text-sky-400" />
+                  <span>Real-Time Web, Weather, Sports, YouTube &amp; Markets</span>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!onRunLiveEngineSearch || !liveQueryInput.trim() || liveBusy) return;
+                    setLiveBusy(true);
+                    void onRunLiveEngineSearch(liveRoute, liveQueryInput.trim()).finally(() =>
+                      setLiveBusy(false),
+                    );
+                  }}
+                  className="flex flex-wrap gap-2"
+                >
+                  <select
+                    aria-label="Live data source"
+                    value={liveRoute}
+                    onChange={(e) => setLiveRoute(e.target.value as typeof liveRoute)}
+                    className="rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="weather">Live Weather</option>
+                    <option value="sports">Cricket / Sports</option>
+                    <option value="youtube">YouTube Videos</option>
+                    <option value="search">Web &amp; News</option>
+                    <option value="currency">Currency FX</option>
+                    <option value="world-time">World Time</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={liveQueryInput}
+                    onChange={(e) => setLiveQueryInput(e.target.value)}
+                    placeholder="e.g. Mumbai weather, IPL score, USD to INR..."
+                    className="min-w-[160px] flex-1 rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={liveBusy || !liveQueryInput.trim()}
+                    className="rounded-lg bg-sky-500 px-3 py-1.5 font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                  >
+                    {liveBusy ? 'Fetching...' : 'Fetch Live'}
+                  </button>
+                </form>
+
+                {liveKnowledge && (
+                  <div className="mt-3 space-y-2 rounded-lg border border-white/10 bg-[#090d18] p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                      <span className="font-semibold text-sky-300">
+                        {liveKnowledge.ok ? 'Verified Live Data' : 'Live Verification Unavailable'}
+                      </span>
+                      <span className="font-mono text-slate-400">
+                        {liveKnowledge.lastUpdatedLabel || liveKnowledge.fetchedAt}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-200">
+                      {liveKnowledge.summary}
+                    </p>
+                    {liveKnowledge.items.slice(0, 3).map((item, idx) => (
+                      <a
+                        key={`${item.url}-${idx}`}
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded border border-white/8 bg-[#101729] px-2 py-1 text-[10.5px] text-slate-200 hover:border-sky-400/50"
+                      >
+                        <span className="truncate">
+                          {item.source}: {item.headline}
+                        </span>
+                        <ExternalLink className="h-3 w-3 shrink-0 text-sky-400" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Background Monitoring Alerts (WorkManager) */}
+              <div className="rounded-xl border border-white/10 bg-[#12192d] p-3">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <Bell className="h-4 w-4 text-amber-300" />
+                    <span>Background Live Alerts (WorkManager)</span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-400">
+                    {hasNativeBridge ? 'Android WorkManager Active' : 'Battery-Aware Schedule'}
+                  </span>
+                </div>
+                <p className="mb-2.5 text-[11px] text-slate-400">
+                  Schedule optional periodic weather, news, cricket/IPL score, or custom checks
+                  respecting Android battery optimization.
+                </p>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!onAddLiveAlert) return;
+                    const query =
+                      alertQueryInput.trim() ||
+                      (alertCategory === 'weather'
+                        ? `${alertCityInput.trim() || 'Mumbai'} weather forecast`
+                        : alertCategory === 'sports'
+                          ? 'IPL live cricket match score'
+                          : 'India breaking news');
+                    const title =
+                      alertTitleInput.trim() ||
+                      (alertCategory === 'weather'
+                        ? `Weather · ${alertCityInput.trim() || 'Mumbai'}`
+                        : query);
+                    void onAddLiveAlert({
+                      category: alertCategory,
+                      title,
+                      query,
+                      city: alertCategory === 'weather' ? alertCityInput.trim() || 'Mumbai' : undefined,
+                      intervalMinutes: alertInterval,
+                    }).then((res) => {
+                      const msg = (res as { message?: string } | undefined)?.message;
+                      if (msg) setAlertFeedback(msg);
+                      setAlertTitleInput('');
+                      setAlertQueryInput('');
+                    });
+                  }}
+                  className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2"
+                >
+                  <select
+                    aria-label="Alert category"
+                    value={alertCategory}
+                    onChange={(e) =>
+                      setAlertCategory(e.target.value as LiveAlertRule['category'])
+                    }
+                    className="rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="weather">Weather Alert</option>
+                    <option value="sports">Match Score Alert</option>
+                    <option value="news">Breaking News Alert</option>
+                    <option value="custom">Custom Topic Alert</option>
+                  </select>
+
+                  <select
+                    aria-label="Alert check interval"
+                    value={alertInterval}
+                    onChange={(e) => setAlertInterval(Number(e.target.value))}
+                    className="rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value={15}>Every 15 min</option>
+                    <option value={30}>Every 30 min</option>
+                    <option value={60}>Every 1 hour</option>
+                    <option value={180}>Every 3 hours</option>
+                    <option value={360}>Every 6 hours</option>
+                  </select>
+
+                  {alertCategory === 'weather' && (
+                    <input
+                      type="text"
+                      value={alertCityInput}
+                      onChange={(e) => setAlertCityInput(e.target.value)}
+                      placeholder="City (e.g. Mumbai, Delhi)"
+                      className="rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-white"
+                    />
+                  )}
+
+                  <input
+                    type="text"
+                    value={alertTitleInput}
+                    onChange={(e) => setAlertTitleInput(e.target.value)}
+                    placeholder="Alert title (optional)"
+                    className="rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-white"
+                  />
+
+                  <input
+                    type="text"
+                    value={alertQueryInput}
+                    onChange={(e) => setAlertQueryInput(e.target.value)}
+                    placeholder="Watch query (e.g. India vs Australia score, gold rate)..."
+                    className="rounded-lg border border-white/15 bg-[#090d18] px-2.5 py-1.5 text-xs text-white sm:col-span-2"
+                  />
+
+                  <button
+                    type="submit"
+                    className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 font-semibold text-amber-100 hover:bg-amber-500/30 sm:col-span-2"
+                  >
+                    Schedule Background Alert
+                  </button>
+                </form>
+
+                {alertFeedback && (
+                  <div className="mb-2.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                    {alertFeedback}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {liveAlerts.length === 0 ? (
+                    <div className="rounded-lg border border-white/8 bg-[#090d18] p-3 text-center text-[11px] text-slate-400">
+                      No background live alerts configured yet.
+                    </div>
+                  ) : (
+                    liveAlerts.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="rounded-lg border border-white/10 bg-[#090d18] p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-semibold text-white">{rule.title}</span>
+                            <span className="ml-2 font-mono text-[10px] text-sky-300 uppercase">
+                              {rule.category} · {rule.intervalMinutes}m
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onRunLiveAlertNow?.(rule.id).then((res) => {
+                                  const msg = (res as { message?: string } | undefined)?.message;
+                                  if (msg) setAlertFeedback(msg);
+                                });
+                              }}
+                              className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                            >
+                              Check Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onToggleLiveAlert?.(rule.id, !rule.enabled)}
+                              className={`rounded border px-2 py-0.5 text-[10px] font-bold ${
+                                rule.enabled
+                                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                  : 'border-white/15 bg-white/5 text-slate-400'
+                              }`}
+                            >
+                              {rule.enabled ? 'ON' : 'OFF'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteLiveAlert?.(rule.id)}
+                              aria-label="Delete alert"
+                              className="rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-300"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mt-1 text-[10.5px] text-slate-400">
+                          Query: {rule.query}
+                          {rule.lastCheckedAt ? ` · Last checked: ${rule.lastCheckedAt.slice(0, 16).replace('T', ' ')}` : ''}
+                        </div>
+                        {rule.lastSummary && (
+                          <p className="mt-1 text-[10.5px] text-slate-300">{rule.lastSummary}</p>
+                        )}
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             </div>

@@ -81,7 +81,12 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /zero syllable hesitation/i);
     assert.doesNotMatch(badmashPrompt, /bhi-ḍoo|k-a-d-a-k|shaa-naa-pan-tee/i);
     assert.match(badmashPrompt, /AT LEAST 100 WORDS/i);
-    assert.match(badmashPrompt, /1\.5x/i);
+    assert.match(badmashPrompt, /1\.0x/i);
+    assert.doesNotMatch(badmashPrompt, /1\.5x/i);
+    assert.match(badmashPrompt, /Shaanapati = शाणापती/i);
+    assert.match(badmashPrompt, /Daaba = डाबा/i);
+    assert.match(badmashPrompt, /Chutiya hai kya, bin knowledge ke bandar/i);
+    assert.match(badmashPrompt, /Toh ja ke unka chaat, mera kyun le raha hai/i);
     assert.match(badmashPrompt, /Sure, I can help you/i);
     assert.match(badmashPrompt, /PERSISTENT CONVERSATION MEMORY/i);
     assert.match(badmashPrompt, /My favorite team is Mumbai Indians/);
