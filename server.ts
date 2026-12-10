@@ -436,6 +436,8 @@ async function startServer() {
       preferredModels: LIVE_MODEL_CANDIDATES,
       features: {
         liveKnowledge: true,
+        newsApi: Boolean(process.env.NEWS_API_KEY?.trim()),
+        youtubeApi: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
         sessionResumption: true,
         contextCompression: true,
         rateLimiting: true,

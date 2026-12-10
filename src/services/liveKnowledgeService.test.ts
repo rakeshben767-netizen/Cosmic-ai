@@ -107,4 +107,26 @@ describe('liveKnowledgeService', () => {
     }
     assert.equal(checkKnowledgeRateLimit('1.2.3.4', t + 100), false);
   });
+
+  it('corroborates NewsAPI articles with RSS and marks decisionMode as live_api', async () => {
+    const rssItems = deduplicateAndScoreItems(parseGoogleNewsRss(SAMPLE_RSS, 'India AI Mumbai'));
+    const res = await searchLiveKnowledge('India AI Mumbai', 'india', {
+      fetchRssFn: async () => rssItems,
+      fetchNewsApiFn: async () => [
+        {
+          headline: 'India AI Mission expands GPU clusters across Mumbai and Pune',
+          source: 'NewsAPI / Livemint',
+          url: 'https://www.livemint.com/technology/india-ai-gpu-mumbai',
+          publishedAt: new Date().toISOString(),
+          dateLabel: new Date().toISOString().slice(0, 10),
+          snippet: 'Expanded AI compute announced today.',
+          relevanceScore: 0.94,
+          corroboratedBy: 1,
+        },
+      ],
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.decisionMode, 'live_api');
+    assert.ok(res.items[0].corroboratedBy >= 2);
+  });
 });

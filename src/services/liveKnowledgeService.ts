@@ -342,6 +342,122 @@ async function fetchGoogleNewsFeed(
   return parseGoogleNewsRss(xml, focusedQuery);
 }
 
+interface NewsApiArticlePayload {
+  title?: string | null;
+  description?: string | null;
+  url?: string | null;
+  publishedAt?: string | null;
+  source?: { name?: string | null } | null;
+}
+
+function mapCategoryToNewsApiTopic(category: KnowledgeCategory): string | null {
+  switch (category) {
+    case 'sports':
+      return 'sports';
+    case 'ai':
+    case 'technology':
+    case 'gaming':
+    case 'mobile':
+      return 'technology';
+    case 'entertainment':
+    case 'pop-culture':
+      return 'entertainment';
+    case 'finance-prices':
+      return 'business';
+    default:
+      return null;
+  }
+}
+
+export async function fetchNewsApiArticles(
+  rawQuery: string,
+  focusedQuery: string,
+  category: KnowledgeCategory,
+  signal: AbortSignal,
+  apiKey: string,
+): Promise<LiveKnowledgeItem[]> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) return [];
+
+  const trimmedRaw = rawQuery.trim();
+  const topic = mapCategoryToNewsApiTopic(category);
+  const useTopHeadlines = !trimmedRaw && Boolean(topic);
+
+  const endpoint = useTopHeadlines
+    ? `https://newsapi.org/v2/top-headlines?category=${encodeURIComponent(
+        topic!,
+      )}&language=en&pageSize=8`
+    : `https://newsapi.org/v2/everything?q=${encodeURIComponent(
+        focusedQuery,
+      )}&sortBy=publishedAt&language=en&pageSize=8`;
+
+  const response = await fetch(endpoint, {
+    signal,
+    headers: {
+      'X-Api-Key': cleanKey,
+      Accept: 'application/json',
+      'User-Agent': 'CosmicAI-LiveKnowledge/1.0',
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`NewsAPI HTTP ${response.status}`);
+  }
+
+  const json = (await response.json()) as {
+    status?: string;
+    message?: string;
+    articles?: NewsApiArticlePayload[];
+  };
+
+  if (json.status !== 'ok' || !Array.isArray(json.articles)) {
+    throw new Error(json.message || 'NewsAPI returned invalid payload');
+  }
+
+  const queryTokens = focusedQuery
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+  const nowMs = Date.now();
+  const items: LiveKnowledgeItem[] = [];
+
+  for (const article of json.articles) {
+    const headline = decodeHtmlEntities(article.title || '');
+    const url = (article.url || '').trim();
+    if (!headline || headline === '[Removed]' || !url || !/^https?:\/\//i.test(url)) {
+      continue;
+    }
+
+    const source = decodeHtmlEntities(article.source?.name || '') || 'NewsAPI';
+    const snippet = decodeHtmlEntities(article.description || '') || headline;
+    const parsedDate = article.publishedAt ? new Date(article.publishedAt) : null;
+    const validDate = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null;
+    const ageDays = validDate ? Math.max(0, (nowMs - validDate.getTime()) / (1000 * 60 * 60 * 24)) : 7;
+
+    const haystack = `${headline} ${snippet}`.toLowerCase();
+    let tokenHits = 0;
+    for (const token of queryTokens) {
+      if (haystack.includes(token)) tokenHits++;
+    }
+    const overlapScore = queryTokens.length > 0 ? tokenHits / queryTokens.length : 0.5;
+    const freshnessBoost = ageDays <= 1 ? 0.58 : ageDays <= 3 ? 0.44 : ageDays <= 7 ? 0.28 : 0.1;
+    const relevanceScore = Number(Math.min(1, overlapScore * 0.65 + freshnessBoost).toFixed(2));
+
+    items.push({
+      headline,
+      source,
+      url,
+      publishedAt: validDate ? validDate.toISOString() : null,
+      dateLabel: validDate ? validDate.toISOString().slice(0, 10) : 'Recent',
+      snippet: snippet.slice(0, 240),
+      relevanceScore,
+      corroboratedBy: 1,
+    });
+  }
+
+  return items;
+}
+
 function getCategoryPrecisionHint(category: KnowledgeCategory): string {
   if (category === 'finance-prices') {
     return 'Extract exact live/latest numbers with units and currency (for gold/silver: 24K and 22K rate per 10 grams in INR in India/city; for stocks/crypto/fuel: exact current price, change, date, and source).';
@@ -440,6 +556,13 @@ Never invent prices, scores, temperatures, or dates if live data could not be ve
 
 export interface SearchLiveKnowledgeDeps {
   ai?: GoogleGenAI | null;
+  newsApiKey?: string;
+  fetchNewsApiFn?: (
+    rawQuery: string,
+    focusedQuery: string,
+    category: KnowledgeCategory,
+    signal: AbortSignal,
+  ) => Promise<LiveKnowledgeItem[]>;
   fetchRssFn?: (query: string, signal: AbortSignal) => Promise<LiveKnowledgeItem[]>;
 }
 
@@ -617,7 +740,10 @@ export async function searchLiveKnowledge(
   }
 
   const rssLoader = deps.fetchRssFn ?? fetchGoogleNewsFeed;
+  const resolvedNewsApiKey = (deps.newsApiKey ?? process.env.NEWS_API_KEY ?? '').trim();
+  const shouldUseNewsApi = Boolean(deps.fetchNewsApiFn) || (Boolean(resolvedNewsApiKey) && !deps.fetchRssFn);
   const collectedItems: LiveKnowledgeItem[] = [];
+  let newsApiSucceeded = false;
   let groundedSummary = '';
   const errors: string[] = [];
 
@@ -631,6 +757,25 @@ export async function searchLiveKnowledge(
           errors.push(`RSS: ${err instanceof Error ? err.message : String(err)}`);
         }),
     ];
+
+    if (shouldUseNewsApi) {
+      const newsLoader = deps.fetchNewsApiFn
+        ? () => deps.fetchNewsApiFn!(rawQuery, focusedQuery, category, controller.signal)
+        : () => fetchNewsApiArticles(rawQuery, focusedQuery, category, controller.signal, resolvedNewsApiKey);
+
+      tasks.push(
+        newsLoader()
+          .then((items) => {
+            if (items.length > 0) {
+              newsApiSucceeded = true;
+              collectedItems.push(...items);
+            }
+          })
+          .catch((err) => {
+            errors.push(`NewsAPI: ${err instanceof Error ? err.message : String(err)}`);
+          }),
+      );
+    }
 
     if (deps.ai) {
       tasks.push(
@@ -695,7 +840,7 @@ export async function searchLiveKnowledge(
     lastUpdatedLabel: formatReadableTimestamp(fetchedAt),
     offline: false,
     cached: false,
-    decisionMode: 'web_search',
+    decisionMode: newsApiSucceeded ? 'live_api' : 'web_search',
     summary: combinedSummary,
     items: deduped,
     sources: deduped.map((item) => ({
