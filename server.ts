@@ -60,6 +60,12 @@ import {
   createFreeEntitlementState,
   isOwnerAdminEmail,
 } from './src/utils/subscriptionEntitlements.ts';
+import {
+  buildFallbackApkReleaseInfo,
+  parseGitHubReleasePayload,
+  resolveGitHubRepoSlug,
+  type GitHubApkReleaseInfo,
+} from './src/utils/apkDownload.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -469,6 +475,75 @@ async function startServer() {
         playBillingVerification: Boolean(cleanEnvSecret(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON)),
       },
     });
+  });
+
+  let cachedApkRelease: { fetchedAtMs: number; repo: string; data: GitHubApkReleaseInfo } | null = null;
+  const APK_RELEASE_CACHE_TTL_MS = 120_000;
+
+  const fetchLatestGitHubApkRelease = async (forceRefresh = false): Promise<GitHubApkReleaseInfo> => {
+    const repo = resolveGitHubRepoSlug(cleanEnvSecret(process.env.GITHUB_REPO) || process.env.VITE_GITHUB_REPO);
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      cachedApkRelease &&
+      cachedApkRelease.repo === repo &&
+      now - cachedApkRelease.fetchedAtMs < APK_RELEASE_CACHE_TTL_MS
+    ) {
+      return cachedApkRelease.data;
+    }
+
+    const fallback = buildFallbackApkReleaseInfo(repo);
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'COSMIC-AI-Server',
+    };
+    const ghToken = cleanEnvSecret(process.env.GITHUB_TOKEN);
+    if (ghToken) {
+      headers.Authorization = `Bearer ${ghToken}`;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const latestRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers,
+          signal: controller.signal,
+        });
+        if (latestRes.ok) {
+          const json = (await latestRes.json()) as unknown;
+          const parsed = parseGitHubReleasePayload(json, repo);
+          if (parsed) {
+            cachedApkRelease = { fetchedAtMs: now, repo, data: parsed };
+            return parsed;
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      console.warn(
+        '[COSMIC APK] GitHub Releases lookup failed, serving direct fallback URLs:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+
+    return fallback;
+  };
+
+  app.options('/api/apk/latest', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.status(204).end();
+  });
+
+  app.get('/api/apk/latest', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const info = await fetchLatestGitHubApkRelease(forceRefresh);
+    res.json(info);
   });
 
   app.options(['/api/billing/verify-play-purchase', '/api/billing/entitlement'], (_req, res) => {
@@ -1720,6 +1795,16 @@ Safety rules:
     const prodFile = path.resolve(__dirname, 'dist', 'app-ads.txt');
     const publicFile = path.resolve(__dirname, 'public', 'app-ads.txt');
     res.type('text/plain').sendFile(process.env.NODE_ENV === 'production' ? prodFile : publicFile);
+  });
+
+  app.get('/download/apk', async (_req, res) => {
+    const info = await fetchLatestGitHubApkRelease();
+    res.redirect(302, info.userApk.downloadUrl);
+  });
+
+  app.get('/download/admin-apk', async (_req, res) => {
+    const info = await fetchLatestGitHubApkRelease();
+    res.redirect(302, info.adminApk.downloadUrl);
   });
 
   app.use('/api', (_req, res) => {

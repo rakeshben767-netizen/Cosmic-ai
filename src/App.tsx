@@ -4,6 +4,7 @@ import {
   Ban,
   Check,
   Crown,
+  Download,
   Flame,
   Loader2,
   LogIn,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal.tsx';
 import { AdminAppShell } from './components/AdminAppShell.tsx';
+import { ApkDownloadModal } from './components/ApkDownloadModal.tsx';
 import { AutomationCenterModal } from './components/AutomationCenterModal.tsx';
 import { AuthGateScreen } from './components/AuthGateScreen.tsx';
 import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
@@ -38,7 +40,7 @@ import { ReportResponseModal } from './components/ReportResponseModal.tsx';
 import { SettingsFeaturesModal } from './components/SettingsFeaturesModal.tsx';
 import { SubscriptionModal } from './components/SubscriptionModal.tsx';
 import { VoiceChamber } from './components/VoiceChamber.tsx';
-import { useCosmicLive } from './hooks/useCosmicLive.ts';
+import { resolveHttpBaseUrl, useCosmicLive } from './hooks/useCosmicLive.ts';
 import type { TranscriptEntry } from './types/cosmic.ts';
 import { classifyLatency } from './utils/latency.ts';
 import { detectResponseMood, MOOD_VISUAL_PROFILES } from './utils/responseMood.ts';
@@ -203,6 +205,7 @@ export default function App() {
   const [reportTarget, setReportTarget] = useState<TranscriptEntry | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [automationCenterOpen, setAutomationCenterOpen] = useState(false);
+  const [apkDownloadModalOpen, setApkDownloadModalOpen] = useState(false);
   const [adminDrawerRequested, setAdminDrawerRequested] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
@@ -408,12 +411,21 @@ export default function App() {
           onEmailSignIn={signInWithEmail}
           onResetPassword={resetEmailPassword}
           onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
+          onOpenApkDownload={
+            appFlavor === 'web' ? () => setApkDownloadModalOpen(true) : undefined
+          }
           onClearAllData={deleteAccountAndData}
         />
         <PrivacyPolicyModal
           open={privacyModalOpen}
           onClose={() => setPrivacyModalOpen(false)}
           onOpenDeleteAccount={() => setPrivacyModalOpen(false)}
+        />
+        <ApkDownloadModal
+          open={apkDownloadModalOpen}
+          isOwner={false}
+          backendBaseUrl={resolveHttpBaseUrl(backendUrl)}
+          onClose={() => setApkDownloadModalOpen(false)}
         />
       </>
     );
@@ -696,6 +708,23 @@ export default function App() {
                   </button>
                 )}
 
+                {appFlavor === 'web' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setApkDownloadModalOpen(true);
+                    }}
+                    data-testid="header-apk-download-button"
+                    aria-label="Download Android APK from GitHub"
+                    title="Download Android APK (GitHub)"
+                    className="hidden h-9 shrink-0 items-center justify-center gap-1 rounded-xl border border-sky-400/40 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-100 transition-colors hover:bg-sky-500/25 sm:flex"
+                  >
+                    <Download className="h-3.5 w-3.5 text-sky-300" />
+                    <span>APK</span>
+                  </button>
+                )}
+
                 {appFlavor === 'web' && isOwner && (
                   <button
                     type="button"
@@ -857,6 +886,24 @@ export default function App() {
                       </span>
                       <span className="font-mono text-[10px] text-sky-300">A-Z</span>
                     </button>
+
+                    {appFlavor === 'web' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setApkDownloadModalOpen(true);
+                        }}
+                        data-testid="menu-apk-download-button"
+                        className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-sky-100 hover:bg-sky-500/15"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Download className="h-4 w-4 text-sky-400" />
+                          <span>Download Android APK</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-sky-300">GitHub</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1354,6 +1401,14 @@ export default function App() {
           onSendVerificationEmail={resendOwnerVerification}
         />
       )}
+
+      {/* GitHub Releases Android APK Download Modal */}
+      <ApkDownloadModal
+        open={apkDownloadModalOpen}
+        isOwner={isOwner}
+        backendBaseUrl={resolveHttpBaseUrl(backendUrl)}
+        onClose={() => setApkDownloadModalOpen(false)}
+      />
     </div>
   );
 }
