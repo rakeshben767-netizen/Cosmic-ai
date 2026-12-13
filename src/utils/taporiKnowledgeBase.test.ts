@@ -96,9 +96,12 @@ describe('Tapori Semantic Knowledge Base', () => {
     assert.ok(MUMBAI_SIGNATURE_EXPRESSIONS.includes('Kya bolta hai bhidu?'));
     assert.ok(MUMBAI_SIGNATURE_EXPRESSIONS.includes('Chauthi seat milega kya?'));
     assert.ok(MUMBAI_SIGNATURE_EXPRESSIONS.includes('Apun ka sunta-ich kidhar hai?'));
+    assert.ok(MUMBAI_SIGNATURE_EXPRESSIONS.includes('Apni aukat mein rahe.'));
 
     const onBlock = buildTaporiLanguagePromptBlock(true);
-    assert.match(onBlock, /Pick ONLY the term/i);
+    assert.match(onBlock, /FULL creative freedom/i);
+    assert.match(onBlock, /100% logic/i);
+    assert.doesNotMatch(onBlock, /- Shaanapanti \/ Shaanpatti/i);
 
     const offBlock = buildTaporiLanguagePromptBlock(false);
     assert.match(offBlock, /Custom Slang Mode is currently turned OFF/i);

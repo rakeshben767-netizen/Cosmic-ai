@@ -740,7 +740,11 @@ export async function searchLiveKnowledge(
   }
 
   const rssLoader = deps.fetchRssFn ?? fetchGoogleNewsFeed;
-  const resolvedNewsApiKey = (deps.newsApiKey ?? process.env.NEWS_API_KEY ?? '').trim();
+  const rawNewsApiKey = (deps.newsApiKey ?? process.env.NEWS_API_KEY ?? '')
+    .trim()
+    .replace(/^["'](.*)["']$/, '$1')
+    .trim();
+  const resolvedNewsApiKey = /^MY_[A-Z0-9_]+$/i.test(rawNewsApiKey) ? '' : rawNewsApiKey;
   const shouldUseNewsApi = Boolean(deps.fetchNewsApiFn) || (Boolean(resolvedNewsApiKey) && !deps.fetchRssFn);
   const collectedItems: LiveKnowledgeItem[] = [];
   let newsApiSucceeded = false;

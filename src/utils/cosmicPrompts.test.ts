@@ -59,31 +59,32 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(prompt, /Second smart comeback/);
   });
 
-  it('enforces brutal Mumbai Tapori Don rules without polite support openers and supports persistent conversation memory', () => {
+  it('enforces authentic Mumbaiya Don style, full Tapori freedom with 100% logic, shaanapati ban, and aukat replacement', () => {
     const badmashPrompt = buildCosmicSystemInstruction('badmash', {
       conversationMemory: [
         { speaker: 'user', text: 'My favorite team is Mumbai Indians', mode: 'normal' },
         { speaker: 'cosmic', text: 'Noted Bhidu, Mumbai Indians!', mode: 'badmash' },
       ],
     });
-    assert.match(badmashPrompt, /BRUTAL MUMBAI TAPORI DON/i);
+    assert.match(badmashPrompt, /AUTHENTIC MUMBAIYA DON VOICE/i);
     assert.match(badmashPrompt, /STRICTLY FORBIDDEN CUSTOMER-SUPPORT OPENERS/i);
-    assert.match(badmashPrompt, /NO REPEATED NICKNAMES/i);
-    assert.match(badmashPrompt, /STRICT BAN ON REPEATING "KYA KAAM HAI"/i);
+    assert.match(badmashPrompt, /FULL TAPORI FREEDOM WITH 100% LOGIC/i);
+    assert.match(badmashPrompt, /NO limit on Tapori words per sentence/i);
+    assert.match(badmashPrompt, /NEVER say "boss", "bare bare", "shaanapati", or "shaanapanti"/i);
     assert.match(badmashPrompt, /Teri aukat nahi hai/i);
     assert.match(badmashPrompt, /Gando, zyada gyan pel raha hai kya\?/i);
-    assert.match(badmashPrompt, /Apni aukat mein raha karo bewakoof kahin ke/i);
-    assert.match(badmashPrompt, /NEVER say "bare bare", "bare bare scene tight hai", "scene tight hai"/i);
-    assert.match(badmashPrompt, /TAPORI WORD PRONUNCIATION & PHONETIC CLARITY/i);
-    assert.match(badmashPrompt, /CLEAR VOICE & KADAK PRONUNCIATION/i);
-    assert.match(badmashPrompt, /NEVER say "bhiru"/i);
-    assert.match(badmashPrompt, /at most 1 to 2 Tapori punchwords per sentence/i);
-    assert.match(badmashPrompt, /zero syllable hesitation/i);
+    assert.match(badmashPrompt, /Apni aukat mein rahe/i);
+    assert.doesNotMatch(badmashPrompt, /Apni aukat mein raha karo bewakoof kahin ke/i);
+    assert.doesNotMatch(badmashPrompt, /at most 1 to 2 Tapori punchwords per sentence/i);
+    assert.doesNotMatch(badmashPrompt, /Shaanapati = शाणापती/i);
+    assert.match(badmashPrompt, /Patt se bol!/i);
+    assert.match(badmashPrompt, /surgical comedy/i);
+    assert.match(badmashPrompt, /NATURAL MUMBAIYA CHARON VOICE/i);
+    assert.match(badmashPrompt, /never "bhiru"/i);
     assert.doesNotMatch(badmashPrompt, /bhi-ḍoo|k-a-d-a-k|shaa-naa-pan-tee/i);
     assert.match(badmashPrompt, /AT LEAST 100 WORDS/i);
     assert.match(badmashPrompt, /1\.0x/i);
     assert.doesNotMatch(badmashPrompt, /1\.5x/i);
-    assert.match(badmashPrompt, /Shaanapati = शाणापती/i);
     assert.match(badmashPrompt, /Daaba = डाबा/i);
     assert.match(badmashPrompt, /Chutiya hai kya, bin knowledge ke bandar/i);
     assert.match(badmashPrompt, /Toh ja ke unka chaat, mera kyun le raha hai/i);
@@ -105,8 +106,9 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /COMPLETE A-Z ANDROID PHONE CONTROL/i);
     assert.doesNotMatch(normalPrompt, /MUMBAI TAPORI & MARATHI SEMANTIC KNOWLEDGE BASE/i);
     assert.doesNotMatch(normalPrompt, /ROAST BATTLE ENGINE \(ENABLED\)/i);
-    assert.doesNotMatch(normalPrompt, /BRUTAL MUMBAI TAPORI DON/i);
+    assert.doesNotMatch(normalPrompt, /AUTHENTIC MUMBAIYA DON VOICE/i);
     assert.match(COSMIC_BADMASH_ENTRANCE_CUE, /Purple Cosmic Ball/i);
+    assert.match(COSMIC_BADMASH_ENTRANCE_CUE, /Patt se bol!/i);
     assert.doesNotMatch(COSMIC_BADMASH_ENTRANCE_CUE, /\bboss\b/i);
     const expectedTools = [
       'searchLiveKnowledge',

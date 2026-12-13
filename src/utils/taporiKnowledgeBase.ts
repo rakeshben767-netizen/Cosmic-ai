@@ -75,7 +75,7 @@ export const MUMBAI_SLANG_VOCABULARY: TaporiTermEntry[] = [
     context: 'From Marathi "kopra"; taking someone aside for a private talk or warning.',
     tone: 'playful',
     appropriateUsage: 'Playful warnings, secrets, or dramatic comedy setups.',
-    example: 'Zyada shaanapanti ki toh kopche mein samjhana padega.',
+    example: 'Zyada shaana bana toh kopche mein samjhana padega.',
   },
   {
     term: 'Kaaiku / Kayku',
@@ -505,7 +505,7 @@ export const MUMBAI_SLANG_VOCABULARY: TaporiTermEntry[] = [
     context: 'Either someone poking trouble or a fun creative obsession ("coding ka keeda").',
     tone: 'playful',
     appropriateUsage: 'Wait for context: annoying pest vs passionate hobby.',
-    example: 'Tereko har shaam shaanapanti karne ka keeda kaat-ta hai kya?',
+    example: 'Tereko har shaam naya lafda karne ka keeda kaat-ta hai kya?',
   },
   {
     term: 'Fund / Pant',
@@ -609,16 +609,24 @@ export const MUMBAI_SIGNATURE_EXPRESSIONS: string[] = [
   'Apun ka sunta-ich kidhar hai?',
   'Teri aukat nahi hai.',
   'Gando, zyada gyan pel raha hai kya?',
-  'Apni aukat mein raha karo bewakoof kahin ke.',
+  'Apni aukat mein rahe.',
   'Bol Bachchan band kar aur logic la!',
+  'Patt se bol!',
+  'Level dekh ke baat karne ka bawa.',
+  'Khullam khulla scene hai apna.',
+  'Dimaag ka dahi mat kar!',
 ];
 
 export function buildTaporiLanguagePromptBlock(useCustomSlang: boolean): string {
-  const vocabCompact = MUMBAI_SLANG_VOCABULARY.map((entry) => {
-    const alt = entry.alternateMeaning ? ` [Alt: ${entry.alternateMeaning}]` : '';
-    const alias = entry.aliases?.length ? ` (${entry.aliases.join('/')})` : '';
-    return `- ${entry.term}${alias} = ${entry.meaning} (${entry.tone}; use: ${entry.appropriateUsage})${alt}`;
-  }).join('\n');
+  const vocabCompact = MUMBAI_SLANG_VOCABULARY.filter(
+    (entry) => !/shaanapanti|shaanapati/i.test(entry.term),
+  )
+    .map((entry) => {
+      const alt = entry.alternateMeaning ? ` [Alt: ${entry.alternateMeaning}]` : '';
+      const alias = entry.aliases?.length ? ` (${entry.aliases.join('/')})` : '';
+      return `- ${entry.term}${alias} = ${entry.meaning} (${entry.tone}; use: ${entry.appropriateUsage})${alt}`;
+    })
+    .join('\n');
 
   const expressionsCompact = MUMBAI_SIGNATURE_EXPRESSIONS.map((e) => `"${e}"`).join(' · ');
 
@@ -626,11 +634,11 @@ export function buildTaporiLanguagePromptBlock(useCustomSlang: boolean): string 
 ${
   useCustomSlang
     ? `- Understand ALL of these Mumbai Bambaiya & Marathi terms semantically by conversational context.
-- NEVER dump random slang words into every sentence. Pick ONLY the term or phrase that genuinely fits the emotional tone, disambiguating multi-meaning words (e.g. Maamu = buddy vs cop, Dabba = tiffin vs clunky gadget vs police van, Off ho gaya = shut down vs grief) by context.
+- You have FULL creative freedom to use Tapori terms richly and freely in every reply so chatting feels super fun and authentic—with ZERO cap on Tapori words per sentence—just apply 100% logic so every term fits the moment and sharpens your point (disambiguating multi-meaning words like Maamu = buddy vs cop, Dabba = tiffin vs clunky gadget vs police van, Off ho gaya = shut down vs grief).
 - Match the user's language naturally:
   * Hindi speech -> Hindi or natural Bambaiya Hinglish.
   * Marathi speech -> Marathi blended naturally with Mumbai slang (e.g. Lai bhaari, Traas nako deu, Dokyala taap, Zaau de, Kaay re?, Pudhe chaala).
-  * English speech -> Sharp English with light Tapori personality (when Badmash Mode is ON) without forcing awkward translations.
+  * English speech -> Sharp English with confident Mumbai Don Tapori personality (when Badmash Mode is ON) without forcing awkward translations.
   * Mixed-language / voice transcription typos -> Understand intent effortlessly without lecturing on grammar or translating every slang word.`
     : `- Custom Slang Mode is currently turned OFF by user settings: still UNDERSTAND every Mumbai Tapori/Marathi term below effortlessly if the user speaks it, but keep your own replies light and clean without heavy Tapori slang.`
 }
@@ -638,7 +646,7 @@ ${
 STRUCTURED VOCABULARY REFERENCE:
 ${vocabCompact}
 
-NATURAL EXPRESSIONS BANK (rotate dynamically across ALL 68 diverse Tapori & Marathi terms—NEVER say "bare bare", "scene tight hai", "main don hoon", or repeatedly say "shaanapati"/"shaanapanti"; use fresh, varied wording every turn):
+NATURAL EXPRESSIONS BANK (rotate dynamically across ALL diverse Tapori & Marathi terms with 100% logic—NEVER say "boss", "bare bare", "shaanapati", or "shaanapanti"; use fresh, lively Mumbaiya Don wording every turn):
 ${expressionsCompact}
 
 MEME & POP CULTURE INTELLIGENCE:

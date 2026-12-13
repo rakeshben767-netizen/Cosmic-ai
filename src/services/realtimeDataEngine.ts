@@ -459,7 +459,11 @@ export async function searchYouTubeLive(options: {
   const fetchedAt = new Date().toISOString();
   const effectiveSignal = options.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS);
   const videos: YouTubeLiveItem[] = [];
-  const ytApiKey = process.env.YOUTUBE_API_KEY?.trim();
+  const rawYtKey = (process.env.YOUTUBE_API_KEY ?? '')
+    .trim()
+    .replace(/^["'](.*)["']$/, '$1')
+    .trim();
+  const ytApiKey = /^MY_[A-Z0-9_]+$/i.test(rawYtKey) ? '' : rawYtKey;
 
   // Summarize a specific YouTube video if videoUrlOrId is supplied
   const explicitVideoId = options.videoUrlOrId ? extractYouTubeVideoId(options.videoUrlOrId) : null;

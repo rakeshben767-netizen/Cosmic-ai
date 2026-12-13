@@ -68,7 +68,7 @@ describe('detectResponseMood subtle gradient personality & mood classifier', () 
       detectResponseMood({
         mode: 'badmash',
         cosmicState: 'SPEAKING',
-        latestCosmicText: 'Apni aukat mein raha karo bewakoof kahin ke, idea ekdum nalla hai!',
+        latestCosmicText: 'Apni aukat mein rahe, idea ekdum nalla hai!',
       }).mood,
       'savage',
     );

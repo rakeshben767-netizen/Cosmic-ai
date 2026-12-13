@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -62,6 +63,30 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function cleanEnvSecret(raw?: string): string {
+  const cleaned = (raw ?? '')
+    .trim()
+    .replace(/^["'](.*)["']$/, '$1')
+    .trim();
+  if (!cleaned || /^MY_[A-Z0-9_]+$/i.test(cleaned)) return '';
+  return cleaned;
+}
+
+// If host injected literal "" placeholders from .env.example, allow gitignored .env to fill missing keys
+try {
+  const localEnvPath = path.resolve(__dirname, '.env');
+  if (fs.existsSync(localEnvPath)) {
+    const parsedLocalEnv = dotenv.parse(fs.readFileSync(localEnvPath, 'utf8'));
+    for (const [k, v] of Object.entries(parsedLocalEnv)) {
+      if (!cleanEnvSecret(process.env[k]) && cleanEnvSecret(v)) {
+        process.env[k] = cleanEnvSecret(v);
+      }
+    }
+  }
+} catch {
+  // ignore optional local .env fallback errors
+}
 
 const PORT = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
 
@@ -432,16 +457,16 @@ async function startServer() {
       ok: true,
       app: 'COSMIC AI',
       serverTime: new Date().toISOString(),
-      hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasApiKey: Boolean(cleanEnvSecret(process.env.GEMINI_API_KEY)),
       preferredModels: LIVE_MODEL_CANDIDATES,
       features: {
         liveKnowledge: true,
-        newsApi: Boolean(process.env.NEWS_API_KEY?.trim()),
-        youtubeApi: Boolean(process.env.YOUTUBE_API_KEY?.trim()),
+        newsApi: Boolean(cleanEnvSecret(process.env.NEWS_API_KEY)),
+        youtubeApi: Boolean(cleanEnvSecret(process.env.YOUTUBE_API_KEY)),
         sessionResumption: true,
         contextCompression: true,
         rateLimiting: true,
-        playBillingVerification: Boolean(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim()),
+        playBillingVerification: Boolean(cleanEnvSecret(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON)),
       },
     });
   });
@@ -1276,8 +1301,8 @@ async function startServer() {
     const speechStyle =
       mode === 'badmash'
         ? isRap
-          ? 'Confident, bold, authoritative Indian male Mumbai hip-hop rap voice in steady crisp cadence. Articulate every Devanagari, Hindi, and Tapori word cleanly on beat with sharp consonant punch, zero stuttering, zero slurring, and zero hesitation.'
-          : 'Bold, crisp, authoritative Indian Hindi Mumbai street voice ("kadak awaaz"). Pronounce every Devanagari, Hindi, Hinglish, and English word firmly with crisp retroflex stops (जैसे भिडू, कड़क, बंटाई, अपुन, झकास, लफड़ा), steady chest voice, clean consonant clarity, and zero stuttering, zero slurring, or syllable repetition.'
+          ? 'Energetic, charismatic Mumbaiya Don hip-hop rap voice in steady 1.0x cadence—sharp rhythm, playful swagger, crisp Hindi/Tapori diction, zero stuttering.'
+          : 'Energetic, witty, charismatic Mumbaiya Don voice in natural Hindi and Hinglish—confident street swagger, amused chuckles ("Hah!"), punchy comedic timing ("Patt se bol!"), warm conversational energy, and crisp natural diction without sounding stiff or robotic.'
         : 'Warm, friendly, calm, polite Hindi and Hinglish assistant voice';
 
     const ttsModels =
