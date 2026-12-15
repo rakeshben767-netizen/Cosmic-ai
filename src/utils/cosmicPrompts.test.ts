@@ -91,6 +91,8 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(badmashPrompt, /Sure, I can help you/i);
     assert.match(badmashPrompt, /PERSISTENT CONVERSATION MEMORY/i);
     assert.match(badmashPrompt, /My favorite team is Mumbai Indians/);
+    assert.match(badmashPrompt, /STRICT HINDI \/ ENGLISH LANGUAGE LOCK/i);
+    assert.match(badmashPrompt, /NEVER switch suddenly to Spanish/i);
     assert.doesNotMatch(badmashPrompt, /1147/);
   });
 

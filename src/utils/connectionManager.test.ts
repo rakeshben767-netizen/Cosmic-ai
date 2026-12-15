@@ -2,10 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeReconnectDelayMs,
+  fetchWithTimeout,
   formatConnectionFailureReason,
+  isTransientNetworkFailure,
   MAX_AUTO_RECONNECT_ATTEMPTS,
+  MAX_WS_BUFFERED_BYTES,
   probeVoiceBackendHealth,
   shouldAutoReconnect,
+  WS_HANDSHAKE_TIMEOUT_MS,
 } from './connectionManager.ts';
 
 describe('connectionManager resilience & exponential backoff', () => {
@@ -75,5 +79,27 @@ describe('connectionManager resilience & exponential backoff', () => {
 
     const offlineMsg = formatConnectionFailureReason({ isOnline: false });
     assert.match(offlineMsg, /offline/i);
+  });
+
+  it('aborts hung fetches with fetchWithTimeout and classifies transient network errors', async () => {
+    assert.ok(WS_HANDSHAKE_TIMEOUT_MS >= 20000);
+    assert.ok(MAX_WS_BUFFERED_BYTES >= 128 * 1024);
+    assert.equal(isTransientNetworkFailure(new TypeError('Failed to fetch')), true);
+    assert.equal(isTransientNetworkFailure(null, 503), true);
+    assert.equal(isTransientNetworkFailure(new Error('Invalid JSON'), 400), false);
+
+    await assert.rejects(
+      () =>
+        fetchWithTimeout(
+          'http://localhost/slow',
+          {},
+          25,
+          ((_url, init) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('Aborted by timeout')));
+            })) as typeof fetch,
+        ),
+      /Aborted by timeout/,
+    );
   });
 });

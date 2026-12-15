@@ -1,5 +1,47 @@
 export const RECONNECT_BACKOFF_SCHEDULE_MS = [1000, 2000, 4000, 8000, 16000] as const;
-export const MAX_AUTO_RECONNECT_ATTEMPTS = RECONNECT_BACKOFF_SCHEDULE_MS.length;
+export const MAX_AUTO_RECONNECT_ATTEMPTS = 7;
+export const WS_HANDSHAKE_TIMEOUT_MS = 22000;
+export const MAX_WS_BUFFERED_BYTES = 256 * 1024;
+
+export function isTransientNetworkFailure(err: unknown, httpStatus?: number): boolean {
+  if (typeof httpStatus === 'number' && (httpStatus === 408 || httpStatus === 429 || httpStatus >= 500)) {
+    return true;
+  }
+  const msg = (err instanceof Error ? `${err.name} ${err.message}` : String(err || '')).toLowerCase();
+  return /failed to fetch|network|timeout|timed out|abort|econn|etimedout|502|503|504|load failed/i.test(
+    msg,
+  );
+}
+
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 25000,
+  fetchFn: typeof fetch = fetch,
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
 
 export function computeReconnectDelayMs(
   retryAttemptIndex: number,
@@ -81,7 +123,7 @@ export interface BackendHealthResult {
 
 export async function probeVoiceBackendHealth(
   healthUrl: string,
-  timeoutMs = 5500,
+  timeoutMs = 3500,
   fetchFn: typeof fetch = fetch,
 ): Promise<BackendHealthResult> {
   const startedAt = Date.now();

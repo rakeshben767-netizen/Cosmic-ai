@@ -105,10 +105,14 @@ import {
 import { getAppFlavor, type CosmicAppFlavor } from '../utils/appFlavor.ts';
 import {
   computeReconnectDelayMs,
+  fetchWithTimeout,
   formatConnectionFailureReason,
+  isTransientNetworkFailure,
   MAX_AUTO_RECONNECT_ATTEMPTS,
+  MAX_WS_BUFFERED_BYTES,
   probeVoiceBackendHealth,
   shouldAutoReconnect,
+  WS_HANDSHAKE_TIMEOUT_MS,
 } from '../utils/connectionManager.ts';
 import {
   evaluateSessionElapsed,
@@ -574,6 +578,7 @@ export function useCosmicLive() {
   const wsRef = useRef<WebSocket | null>(null);
   const isSessionReadyRef = useRef<boolean>(false);
   const userWantsLiveRef = useRef<boolean>(false);
+  const droppedByNetworkRef = useRef<boolean>(false);
   const resumeHandleRef = useRef<string | null>(null);
   const retryCountRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -1565,9 +1570,16 @@ export function useCosmicLive() {
           audioLevelRef.current = level;
         }
 
-        // Strict guard: never send audio to a closed or uninitialized Live session
+        // Strict guard: never send audio to a closed, uninitialized, or congested Live session
         const ws = wsRef.current;
-        if (!ws || ws.readyState !== WebSocket.OPEN || !isSessionReadyRef.current) return;
+        if (
+          !ws ||
+          ws.readyState !== WebSocket.OPEN ||
+          !isSessionReadyRef.current ||
+          ws.bufferedAmount > MAX_WS_BUFFERED_BYTES
+        ) {
+          return;
+        }
 
         const downsampled = resampleFloat32(rawSamples, ctx.sampleRate, 16000);
         const pcm16 = float32ToInt16Pcm(downsampled);
@@ -1676,6 +1688,8 @@ export function useCosmicLive() {
       const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 
       if (!canRetry) {
+        const shouldAutoRecoverOnNetwork = context.retryable !== false && userWantsLiveRef.current;
+        droppedByNetworkRef.current = shouldAutoRecoverOnNetwork;
         userWantsLiveRef.current = false;
         isSessionReadyRef.current = false;
         persistDurationCheckpoint('user_disconnect');
@@ -1759,6 +1773,7 @@ export function useCosmicLive() {
 
       if (msg.type === 'connected' || msg.type === 'mode_updated') {
         isSessionReadyRef.current = true;
+        droppedByNetworkRef.current = false;
         retryCountRef.current = 0;
         lastHealthErrorRef.current = null;
         if (activeVoiceSessionStartedAtRef.current === null) {
@@ -2094,6 +2109,7 @@ export function useCosmicLive() {
 
   const disconnect = useCallback(() => {
     userWantsLiveRef.current = false;
+    droppedByNetworkRef.current = false;
     isSessionReadyRef.current = false;
     retryCountRef.current = 0;
     resumeHandleRef.current = null;
@@ -2180,36 +2196,43 @@ export function useCosmicLive() {
 
         if (!userWantsLiveRef.current) return;
 
-        // 2. Wake / probe backend health and measure latency before opening WS
+        // 2. Probe backend health concurrently so cold wakeups never block WebSocket handshake
         const httpBase = resolveHttpBaseUrl(backendUrlRef.current);
         const healthUrl = `${httpBase}/api/health`;
-        const health = await probeVoiceBackendHealth(healthUrl, 5000);
-        setDiagnostics((prev) => ({ ...prev, backendLatencyMs: health.latencyMs }));
-
-        if (health.reachable) {
-          lastHealthErrorRef.current = null;
-          addLog(
-            'info',
-            'network',
-            `Backend health OK (${health.latencyMs}ms, hasApiKey=${String(health.hasApiKey)})`,
-          );
-          if (health.hasApiKey === false) {
-            userWantsLiveRef.current = false;
-            stopMicrophone();
-            setErrorMessage(
-              'GEMINI_API_KEY is missing on the voice backend. Configure it in Settings > Secrets.',
+        void probeVoiceBackendHealth(healthUrl, 3500).then((health) => {
+          setDiagnostics((prev) => ({ ...prev, backendLatencyMs: health.latencyMs }));
+          if (health.reachable) {
+            lastHealthErrorRef.current = null;
+            addLog(
+              'info',
+              'network',
+              `Backend health OK (${health.latencyMs}ms, hasApiKey=${String(health.hasApiKey)})`,
             );
-            setCosmicState('ERROR');
-            return;
+            if (health.hasApiKey === false) {
+              userWantsLiveRef.current = false;
+              droppedByNetworkRef.current = false;
+              stopMicrophone();
+              if (wsRef.current) {
+                try {
+                  wsRef.current.close(4003, 'Missing GEMINI_API_KEY');
+                } catch {
+                  // ignore
+                }
+              }
+              setErrorMessage(
+                'GEMINI_API_KEY is missing on the voice backend. Configure it in Settings > Secrets.',
+              );
+              setCosmicState('ERROR');
+            }
+          } else {
+            lastHealthErrorRef.current = health.error || 'Health check timed out';
+            addLog(
+              'warn',
+              'network',
+              `Backend health probe warning (${health.latencyMs}ms): ${lastHealthErrorRef.current}`,
+            );
           }
-        } else {
-          lastHealthErrorRef.current = health.error || 'Health check timed out';
-          addLog(
-            'warn',
-            'network',
-            `Backend health probe warning (${health.latencyMs}ms): ${lastHealthErrorRef.current}`,
-          );
-        }
+        });
 
         if (!userWantsLiveRef.current) return;
 
@@ -2232,14 +2255,18 @@ export function useCosmicLive() {
         if (handshakeTimerRef.current !== null) clearTimeout(handshakeTimerRef.current);
         handshakeTimerRef.current = window.setTimeout(() => {
           if (wsRef.current === ws && !isSessionReadyRef.current && userWantsLiveRef.current) {
-            addLog('warn', 'network', `WebSocket handshake timed out (10000ms) -> ${wsUrl}`);
+            addLog(
+              'warn',
+              'network',
+              `WebSocket handshake timed out (${WS_HANDSHAKE_TIMEOUT_MS}ms) -> ${wsUrl}`,
+            );
             try {
               ws.close(4000, 'Handshake timeout');
             } catch {
               // ignore
             }
           }
-        }, 10000);
+        }, WS_HANDSHAKE_TIMEOUT_MS);
 
         let socketErrored = false;
 
@@ -2276,7 +2303,7 @@ export function useCosmicLive() {
             }
           };
           sendTimestampedPing();
-          pingIntervalRef.current = window.setInterval(sendTimestampedPing, 5000);
+          pingIntervalRef.current = window.setInterval(sendTimestampedPing, 10000);
         };
 
         ws.onmessage = (event) => {
@@ -2454,15 +2481,19 @@ export function useCosmicLive() {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (idToken) headers.Authorization = `Bearer ${idToken}`;
 
-        const res = await fetch(`${base}/api/tts`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            text: text.slice(0, 2200),
-            mode: speakMode,
-            isRap: isRapTurn,
-          }),
-        });
+        const res = await fetchWithTimeout(
+          `${base}/api/tts`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              text: text.slice(0, 2200),
+              mode: speakMode,
+              isRap: isRapTurn,
+            }),
+          },
+          10000,
+        );
         if (!force && !voiceOutputEnabledRef.current) return;
         const { parsed: data } = await safeParseJsonResponse<{
           ok?: boolean;
@@ -2709,14 +2740,24 @@ export function useCosmicLive() {
           }
         };
 
-        // 1. Try real-time SSE streaming endpoint (/api/chat/stream) first
+        // 1. Try real-time SSE streaming endpoint (/api/chat/stream) first with abort watchdog
         let streamHandled = false;
+        const streamController = new AbortController();
+        let streamIdleTimer: number | null = window.setTimeout(
+          () => streamController.abort(),
+          35000,
+        );
+        const resetStreamIdleTimer = () => {
+          if (streamIdleTimer !== null) clearTimeout(streamIdleTimer);
+          streamIdleTimer = window.setTimeout(() => streamController.abort(), 30000);
+        };
         try {
           const streamBase = candidateBases[0];
           const streamRes = await fetch(`${streamBase}/api/chat/stream`, {
             method: 'POST',
             headers: reqHeaders,
             body: requestBody,
+            signal: streamController.signal,
           });
           const contentType = streamRes.headers.get('content-type') || '';
           if (streamRes.ok && contentType.includes('text/event-stream') && streamRes.body) {
@@ -2734,6 +2775,7 @@ export function useCosmicLive() {
             let sseError: string | null = null;
 
             while (true) {
+              resetStreamIdleTimer();
               const { value, done } = await reader.read();
               if (done) break;
               sseBuffer += decoder.decode(value, { stream: true });
@@ -2821,6 +2863,11 @@ export function useCosmicLive() {
             'network',
             `SSE stream unavailable (${streamErr instanceof Error ? streamErr.message : String(streamErr)}), using /api/chat.`,
           );
+        } finally {
+          if (streamIdleTimer !== null) {
+            clearTimeout(streamIdleTimer);
+            streamIdleTimer = null;
+          }
         }
 
         if (streamHandled) {
@@ -2829,31 +2876,56 @@ export function useCosmicLive() {
         setStreamingReply(null);
         setLiveSearchStatus(null);
 
-        // 2. Standard JSON fallback (/api/chat)
-        for (let attempt = 0; attempt < candidateBases.length; attempt++) {
-          const targetBase = candidateBases[attempt];
-          res = await fetch(`${targetBase}/api/chat`, {
-            method: 'POST',
-            headers: reqHeaders,
-            body: requestBody,
-          });
-          parsedResult = await safeParseJsonResponse(res, 'Cosmic Chat API');
-          const looksLikeWarmupHtml =
-            !parsedResult.parsed &&
-            parsedResult.errorMessage?.includes('HTML instead of JSON');
-          if (!looksLikeWarmupHtml || attempt === candidateBases.length - 1) {
-            if (targetBase === '' && base !== '' && parsedResult.parsed) {
-              try {
-                window.localStorage.removeItem(BACKEND_STORAGE_KEY);
-              } catch {
-                // ignore
+        // 2. Standard JSON fallback (/api/chat) with timeout & automatic transient network retries
+        const maxFallbackAttempts = Math.max(3, candidateBases.length);
+        for (let attempt = 0; attempt < maxFallbackAttempts; attempt++) {
+          const targetBase = candidateBases[Math.min(attempt, candidateBases.length - 1)];
+          try {
+            res = await fetchWithTimeout(
+              `${targetBase}/api/chat`,
+              {
+                method: 'POST',
+                headers: reqHeaders,
+                body: requestBody,
+              },
+              28000,
+            );
+            parsedResult = await safeParseJsonResponse(res, 'Cosmic Chat API');
+            const looksLikeWarmupHtml =
+              !parsedResult.parsed &&
+              parsedResult.errorMessage?.includes('HTML instead of JSON');
+
+            if (res.ok && parsedResult.parsed?.ok) {
+              if (targetBase === '' && base !== '') {
+                try {
+                  window.localStorage.removeItem(BACKEND_STORAGE_KEY);
+                } catch {
+                  // ignore
+                }
+                setBackendUrlState('');
               }
-              setBackendUrlState('');
+              break;
+            }
+
+            if (
+              attempt < maxFallbackAttempts - 1 &&
+              (looksLikeWarmupHtml || isTransientNetworkFailure(null, res.status))
+            ) {
+              await new Promise((resolve) => window.setTimeout(resolve, 750 * (attempt + 1)));
+              continue;
             }
             break;
-          }
-          if (targetBase === candidateBases[attempt + 1]) {
-            await new Promise((resolve) => window.setTimeout(resolve, 1200));
+          } catch (fallbackErr) {
+            if (attempt < maxFallbackAttempts - 1 && isTransientNetworkFailure(fallbackErr)) {
+              addLog(
+                'warn',
+                'network',
+                `Chat request blip (attempt ${attempt + 1}/${maxFallbackAttempts}), retrying...`,
+              );
+              await new Promise((resolve) => window.setTimeout(resolve, 750 * (attempt + 1)));
+              continue;
+            }
+            throw fallbackErr;
           }
         }
 
@@ -3735,19 +3807,29 @@ export function useCosmicLive() {
     [addLog],
   );
 
-  // Monitor browser online/offline transitions and trigger automatic recovery on restore
+  // Monitor browser online/offline transitions & foreground resume to auto-recover dropped sessions
   useEffect(() => {
-    const handleOnline = () => {
-      setDiagnostics((prev) => ({ ...prev, networkStatus: 'online' }));
-      addLog('info', 'network', 'Network connection restored (online).');
+    const attemptNetworkRecovery = (source: string) => {
       if (
-        userWantsLiveRef.current &&
-        (stateRef.current === 'RECONNECTING' || stateRef.current === 'ERROR')
+        (userWantsLiveRef.current || droppedByNetworkRef.current) &&
+        (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) &&
+        (stateRef.current === 'RECONNECTING' ||
+          stateRef.current === 'ERROR' ||
+          droppedByNetworkRef.current)
       ) {
+        addLog('info', 'network', `Auto-recovering live voice session (${source}).`);
+        userWantsLiveRef.current = true;
+        droppedByNetworkRef.current = false;
         retryCountRef.current = 0;
         clearReconnectTimers();
         void executeConnectAttempt(true);
       }
+    };
+
+    const handleOnline = () => {
+      setDiagnostics((prev) => ({ ...prev, networkStatus: 'online' }));
+      addLog('info', 'network', 'Network connection restored (online).');
+      attemptNetworkRecovery('online-event');
     };
 
     const handleOffline = () => {
@@ -3755,11 +3837,23 @@ export function useCosmicLive() {
       addLog('warn', 'network', 'Network connection lost (offline).');
     };
 
+    const handleVisibilityRecovery = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        attemptNetworkRecovery('app-foreground');
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityRecovery);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityRecovery);
     };
   }, [addLog, clearReconnectTimers, executeConnectAttempt]);
 

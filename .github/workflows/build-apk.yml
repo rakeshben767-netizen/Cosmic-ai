@@ -119,6 +119,7 @@ jobs:
         with:
           name: app-debug-apk
           path: app/build/outputs/release-apks/app-debug.apk
+          retention-days: 3
           if-no-files-found: error
 
       - name: Upload Admin debug APK artifact
@@ -127,6 +128,7 @@ jobs:
         with:
           name: cosmic-admin-debug-apk
           path: app/build/outputs/release-apks/cosmic-admin-debug.apk
+          retention-days: 3
           if-no-files-found: error
 
       - name: Publish both APKs to GitHub Releases

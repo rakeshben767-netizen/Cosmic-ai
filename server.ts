@@ -53,6 +53,10 @@ import { SlidingWindowRateLimiter } from './src/utils/rateLimiter.ts';
 import { isRapResponseText } from './src/utils/pcmAudio.ts';
 import { normalizeTaporiTextForSpeech } from './src/utils/taporiPhonetics.ts';
 import {
+  detectUnintendedSpanishDrift,
+  LIVE_HINDI_LANGUAGE_LOCK_STEER,
+} from './src/utils/languageGuard.ts';
+import {
   verifyEntitlementToken,
   verifyGooglePlaySubscriptionPurchase,
 } from './src/utils/playBillingVerifier.ts';
@@ -262,8 +266,8 @@ async function attemptSingleLiveConnect(
     };
 
     const setupTimeout = setTimeout(() => {
-      finishReject(new Error(`Timed out waiting for setupComplete on ${model} after 9000ms`));
-    }, 9000);
+      finishReject(new Error(`Timed out waiting for setupComplete on ${model} after 14000ms`));
+    }, 14000);
 
     ai.live
       .connect({
@@ -1058,6 +1062,37 @@ async function startServer() {
             contents.push({ role: 'user', parts: responseParts });
           }
 
+          if (finalReply && detectUnintendedSpanishDrift(finalReply, cleanedMessage)) {
+            console.warn(
+              `[Cosmic Chat] Detected unintended Spanish drift in ${mode} mode; regenerating strictly in Hindi/Hinglish.`,
+            );
+            try {
+              const correctedResp = await generateContentWithRetry(modelName, [
+                ...contents,
+                { role: 'model', parts: [{ text: finalReply }] },
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: `CRITICAL LANGUAGE CORRECTION: Your previous draft slipped into Spanish. Rewrite the exact answer strictly in natural Hindi or Hinglish (${
+                        mode === 'badmash' ? 'authentic Mumbaiya Badmash Tapori style' : 'sweet, helpful Hindi style'
+                      }) with ZERO Spanish or European words.`,
+                    },
+                  ],
+                },
+              ]);
+              const correctedText = (correctedResp.text || '').trim();
+              if (correctedText && !detectUnintendedSpanishDrift(correctedText, cleanedMessage)) {
+                finalReply = correctedText;
+              }
+            } catch (langRetryErr) {
+              console.warn(
+                '[Cosmic Chat] Spanish drift regeneration fallback failed:',
+                formatReadableChatError(langRetryErr),
+              );
+            }
+          }
+
           if (finalReply) {
             res.json({
               ok: true,
@@ -1122,6 +1157,12 @@ async function startServer() {
         res.write(`data: ${JSON.stringify(payload)}\n\n`);
       }
     };
+
+    const sseKeepaliveTimer = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 10000);
 
     const identity = await resolveRequestIdentity(req);
     const verifiedPro = resolveVerifiedEntitlement(req, identity.uid);
@@ -1231,63 +1272,74 @@ async function startServer() {
 
     try {
       for (const modelName of streamModels) {
-        try {
-          usedModel = modelName;
-          const stream = await ai.models.generateContentStream({
-            model: modelName,
-            contents,
-            config: {
-              systemInstruction,
-              tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
-            },
-          });
+        for (let streamAttempt = 0; streamAttempt < 2; streamAttempt++) {
+          try {
+            usedModel = modelName;
+            const stream = await ai.models.generateContentStream({
+              model: modelName,
+              contents,
+              config: {
+                systemInstruction,
+                tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
+              },
+            });
 
-          for await (const chunk of stream) {
-            if (chunk.text) {
-              streamedText += chunk.text;
-              sendSse({ type: 'chunk', text: chunk.text });
-            }
-            const calls = chunk.functionCalls;
-            if (calls && calls.length > 0) {
-              for (const fc of calls) {
-                const callName = fc.name || '';
-                const args = (fc.args as Record<string, unknown>) || {};
-                const callId =
-                  fc.id || `sse_fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-                if (callName === 'searchLiveKnowledge') {
-                  const q = typeof args.query === 'string' ? args.query : cleanedMessage;
-                  const cat = typeof args.category === 'string' ? args.category : 'general';
-                  sendSse({
-                    type: 'status',
-                    phase: 'searching',
-                    category: cat,
-                    query: q,
-                    message: `Verifying live ${cat} sources...`,
-                    timestamp: new Date().toISOString(),
-                  });
-                  const liveRes = await searchLiveKnowledge(q, cat, { ai });
-                  preloadedLiveKnowledge = liveRes;
-                  sendSse({ type: 'sources', liveKnowledge: liveRes });
-                  if (!streamedText.trim() && liveRes.summary) {
-                    const summaryReply = liveRes.summary;
-                    streamedText = summaryReply;
-                    sendSse({ type: 'chunk', text: summaryReply });
+            for await (const chunk of stream) {
+              if (chunk.text) {
+                streamedText += chunk.text;
+                sendSse({ type: 'chunk', text: chunk.text });
+              }
+              const calls = chunk.functionCalls;
+              if (calls && calls.length > 0) {
+                for (const fc of calls) {
+                  const callName = fc.name || '';
+                  const args = (fc.args as Record<string, unknown>) || {};
+                  const callId =
+                    fc.id || `sse_fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                  if (callName === 'searchLiveKnowledge') {
+                    const q = typeof args.query === 'string' ? args.query : cleanedMessage;
+                    const cat = typeof args.category === 'string' ? args.category : 'general';
+                    sendSse({
+                      type: 'status',
+                      phase: 'searching',
+                      category: cat,
+                      query: q,
+                      message: `Verifying live ${cat} sources...`,
+                      timestamp: new Date().toISOString(),
+                    });
+                    const liveRes = await searchLiveKnowledge(q, cat, { ai });
+                    preloadedLiveKnowledge = liveRes;
+                    sendSse({ type: 'sources', liveKnowledge: liveRes });
+                    if (!streamedText.trim() && liveRes.summary) {
+                      const summaryReply = liveRes.summary;
+                      streamedText = summaryReply;
+                      sendSse({ type: 'chunk', text: summaryReply });
+                    }
+                  } else {
+                    clientToolCalls.push({ id: callId, name: callName, args });
                   }
-                } else {
-                  clientToolCalls.push({ id: callId, name: callName, args });
                 }
               }
             }
-          }
-          if (streamedText.trim().length > 0 || clientToolCalls.length > 0) {
+            if (streamedText.trim().length > 0 || clientToolCalls.length > 0) {
+              break;
+            }
+          } catch (modelErr) {
+            const errStr = modelErr instanceof Error ? modelErr.message : String(modelErr);
+            console.warn(`[Cosmic Stream] Model ${modelName} error (attempt ${streamAttempt + 1}):`, errStr);
+            if (streamedText.trim().length > 0) break;
+            if (
+              streamAttempt === 0 &&
+              /503|429|unavailable|overloaded|timeout|econnreset/i.test(errStr)
+            ) {
+              await new Promise((resolve) => setTimeout(resolve, 650));
+              continue;
+            }
             break;
           }
-        } catch (modelErr) {
-          console.warn(
-            `[Cosmic Stream] Model ${modelName} error:`,
-            modelErr instanceof Error ? modelErr.message : String(modelErr),
-          );
-          if (streamedText.trim().length > 0) break;
+        }
+        if (streamedText.trim().length > 0 || clientToolCalls.length > 0) {
+          break;
         }
       }
 
@@ -1326,6 +1378,7 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Streaming failed.',
       });
     } finally {
+      clearInterval(sseKeepaliveTimer);
       if (!res.writableEnded) {
         res.end();
       }
@@ -1376,9 +1429,9 @@ async function startServer() {
     const speechStyle =
       mode === 'badmash'
         ? isRap
-          ? 'Energetic, charismatic Mumbaiya Don hip-hop rap voice in steady 1.0x cadence—sharp rhythm, playful swagger, crisp Hindi/Tapori diction, zero stuttering.'
-          : 'Energetic, witty, charismatic Mumbaiya Don voice in natural Hindi and Hinglish—confident street swagger, amused chuckles ("Hah!"), punchy comedic timing ("Patt se bol!"), warm conversational energy, and crisp natural diction without sounding stiff or robotic.'
-        : 'Warm, friendly, calm, polite Hindi and Hinglish assistant voice';
+          ? 'Energetic, charismatic Mumbaiya Don hip-hop rap voice in steady 1.0x cadence—strictly Indian Hindi/Hinglish (hi-IN) accent, sharp rhythm, playful swagger, crisp Hindi/Tapori diction, zero stuttering, never Spanish.'
+          : 'Energetic, witty, charismatic Mumbaiya Don voice in natural Indian Hindi and Hinglish (hi-IN)—confident street swagger, amused chuckles ("Hah!"), punchy comedic timing ("Patt se bol!"), warm conversational energy, and crisp Indian diction with zero Spanish or foreign accent.'
+        : 'Warm, friendly, calm, polite Indian Hindi and Hinglish (hi-IN) assistant voice with zero foreign accent drift';
 
     const ttsModels =
       mode === 'badmash'
@@ -1895,10 +1948,12 @@ Safety rules:
     let activeConversationMemory: ConversationMemoryItem[] = [];
     let currentInputTranscriptBuffer = '';
     let currentOutputTranscriptBuffer = '';
+    let spanishSteerSentThisTurn = false;
     let isEstablishing = false;
     let clientClosed = false;
     let connectNonce = 0;
     let isAlive = true;
+    let missedPongs = 0;
 
     const recordMemoryTurn = (
       speaker: 'user' | 'cosmic',
@@ -1918,9 +1973,14 @@ Safety rules:
     const heartbeatTimer = setInterval(() => {
       if (clientWs.readyState !== WebSocket.OPEN) return;
       if (!isAlive) {
-        console.warn('[Cosmic Live] Terminating unresponsive client WebSocket (missed pong).');
-        clientWs.terminate();
-        return;
+        missedPongs += 1;
+        if (missedPongs >= 2) {
+          console.warn('[Cosmic Live] Terminating unresponsive client WebSocket (missed 2 heartbeats).');
+          clientWs.terminate();
+          return;
+        }
+      } else {
+        missedPongs = 0;
       }
       isAlive = false;
       try {
@@ -1928,10 +1988,11 @@ Safety rules:
       } catch {
         // ignore
       }
-    }, 20000);
+    }, 25000);
 
     clientWs.on('pong', () => {
       isAlive = true;
+      missedPongs = 0;
     });
 
     const recordAssistantOpener = (fullText: string) => {
@@ -2060,6 +2121,7 @@ Safety rules:
 
             if (serverContent?.interrupted) {
               currentOutputTranscriptBuffer = '';
+              spanishSteerSentThisTurn = false;
               sendJson(clientWs, { type: 'interrupted' });
             }
 
@@ -2073,6 +2135,7 @@ Safety rules:
               }
               currentInputTranscriptBuffer = '';
               currentOutputTranscriptBuffer = '';
+              spanishSteerSentThisTurn = false;
               sendJson(clientWs, { type: 'turn_complete' });
             }
 
@@ -2090,6 +2153,23 @@ Safety rules:
               const outChunk = serverContent.outputTranscription.text;
               currentOutputTranscriptBuffer =
                 `${currentOutputTranscriptBuffer} ${outChunk}`.trim();
+              if (
+                !spanishSteerSentThisTurn &&
+                detectUnintendedSpanishDrift(
+                  currentOutputTranscriptBuffer,
+                  currentInputTranscriptBuffer,
+                )
+              ) {
+                spanishSteerSentThisTurn = true;
+                console.warn(
+                  `[Cosmic Live] Detected unintended Spanish drift during ${activeMode} turn; injecting strict Hindi language lock steer.`,
+                );
+                try {
+                  activeSession?.sendRealtimeInput({ text: LIVE_HINDI_LANGUAGE_LOCK_STEER });
+                } catch (steerErr) {
+                  console.warn('[Cosmic Live] Failed sending Spanish-drift corrective steer:', steerErr);
+                }
+              }
               sendJson(clientWs, {
                 type: 'output_transcript',
                 text: outChunk,
@@ -2263,6 +2343,8 @@ Safety rules:
     };
 
     clientWs.on('message', (rawData) => {
+      isAlive = true;
+      missedPongs = 0;
       let msg: ClientControlMessage;
       try {
         msg = JSON.parse(rawData.toString()) as ClientControlMessage;
@@ -2277,7 +2359,6 @@ Safety rules:
       }
 
       if (msg.type === 'ping') {
-        isAlive = true;
         sendJson(clientWs, {
           type: 'pong',
           ts: typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : undefined,
