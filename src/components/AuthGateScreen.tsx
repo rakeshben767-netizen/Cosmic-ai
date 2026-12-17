@@ -1,14 +1,11 @@
 import { useState } from 'react';
 import {
   CheckCircle2,
-  Download,
   Eye,
   EyeOff,
-  Flame,
   Loader2,
   Mail,
   ShieldCheck,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { CosmicEmblemImage } from './CosmicEmblemImage.tsx';
@@ -19,7 +16,6 @@ interface AuthGateScreenProps {
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onResetPassword: (email: string) => Promise<void>;
   onOpenPrivacyPolicy: () => void;
-  onOpenApkDownload?: () => void;
   onClearAllData: () => Promise<{ ok: boolean; message: string }>;
 }
 
@@ -82,7 +78,6 @@ export function AuthGateScreen({
   onEmailSignIn,
   onResetPassword,
   onOpenPrivacyPolicy,
-  onOpenApkDownload,
   onClearAllData,
 }: AuthGateScreenProps) {
   const [authTab, setAuthTab] = useState<'signup' | 'signin'>('signup');
@@ -186,54 +181,8 @@ export function AuthGateScreen({
           </div>
 
           <p className="max-w-md text-xs leading-relaxed text-slate-300 sm:text-sm">
-            Create your account or sign in to unlock Normal Mode, Badmash Mode (15+), 3D Cosmic Ball
-            live voice, and synced chat history.
+            Create your account or sign in to unlock COSMIC AI
           </p>
-
-          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-300 lg:hidden">
-            <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0b1120]/85 px-2.5 py-1">
-              <Sparkles className="h-3.5 w-3.5 text-sky-400" />
-              Separate Mode History
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0b1120]/85 px-2.5 py-1">
-              <Flame className="h-3.5 w-3.5 text-rose-400" />
-              Play Billing &amp; Sync
-            </span>
-          </div>
-
-          <div className="mt-5 hidden w-full max-w-md grid-cols-1 gap-2.5 text-left text-xs lg:grid">
-            <div className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-[#0b1120]/85 px-3.5 py-2.5">
-              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-              <div>
-                <div className="font-semibold text-white">Separate Normal &amp; Badmash Histories</div>
-                <div className="text-slate-400">
-                  Your text chats and live voice sessions stay neatly separated by mode.
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-[#0b1120]/85 px-3.5 py-2.5">
-              <Flame className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <div>
-                <div className="font-semibold text-white">Account-Linked Limits &amp; Cosmic Pro</div>
-                <div className="text-slate-400">
-                  Free daily access included; upgrade anytime via Google Play Billing.
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {onOpenApkDownload && (
-            <button
-              type="button"
-              onClick={onOpenApkDownload}
-              data-testid="auth-gate-apk-download-button"
-              className="mt-3 inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl border border-sky-400/45 bg-sky-500/15 px-4 text-xs font-bold text-sky-100 transition hover:bg-sky-500/25 lg:mt-4"
-            >
-              <Download className="h-4 w-4 text-sky-300" />
-              <span>Download Android APK (GitHub)</span>
-            </button>
-          )}
         </section>
 
         {/* Right Create Account & Sign In Card */}

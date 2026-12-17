@@ -416,9 +416,6 @@ export default function App() {
           onEmailSignIn={signInWithEmail}
           onResetPassword={resetEmailPassword}
           onOpenPrivacyPolicy={() => setPrivacyModalOpen(true)}
-          onOpenApkDownload={
-            appFlavor === 'web' ? () => setApkDownloadModalOpen(true) : undefined
-          }
           onClearAllData={deleteAccountAndData}
         />
         <PrivacyPolicyModal
