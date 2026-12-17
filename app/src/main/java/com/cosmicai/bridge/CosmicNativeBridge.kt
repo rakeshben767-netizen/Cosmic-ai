@@ -339,7 +339,7 @@ class CosmicNativeBridge(private val context: Context) {
             return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
         }
         val cleanTrigger = when (trigger?.trim()) {
-            "app_load", "power_on", "interval_4m", "interval_3m" -> trigger.trim()
+            "app_load", "power_on", "interval_4m", "interval_3m", "extra_time" -> trigger.trim()
             else -> "interval_4m"
         }
         UnityAdsManager.requestOrShowRewarded(cleanTrigger)

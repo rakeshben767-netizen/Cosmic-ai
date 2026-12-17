@@ -12,6 +12,7 @@ import {
   EyeOff,
   Flame,
   History,
+  KeyRound,
   Loader2,
   LogIn,
   LogOut,
@@ -54,6 +55,31 @@ import { VoiceChamber } from './VoiceChamber.tsx';
 
 type AdminMainTab = 'report' | 'ai';
 type AdminFilterTab = 'all' | 'hackers' | 'active' | 'premium' | 'banned';
+
+const ADMIN_DEV_VERIFICATION_CODE = '114714';
+const ADMIN_DEV_VERIFIED_STORAGE_KEY = 'cosmic_admin_dev_code_verified_v1';
+
+function loadAdminDevVerified(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(ADMIN_DEV_VERIFIED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function saveAdminDevVerified(verified: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (verified) {
+      window.sessionStorage.setItem(ADMIN_DEV_VERIFIED_STORAGE_KEY, 'true');
+    } else {
+      window.sessionStorage.removeItem(ADMIN_DEV_VERIFIED_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface SpeechRecognitionAlternativeLike {
   transcript?: string;
@@ -203,6 +229,12 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
   );
   const [verificationSending, setVerificationSending] = useState(false);
 
+  // Developer Verification Code state (Admin App only)
+  const [devVerified, setDevVerified] = useState<boolean>(() => loadAdminDevVerified());
+  const [devCodeInput, setDevCodeInput] = useState('');
+  const [showDevCode, setShowDevCode] = useState(false);
+  const [devCodeError, setDevCodeError] = useState<string | null>(null);
+
   // Admin Login local state
   const [emailInput, setEmailInput] = useState('rakeshben35@gmail.com');
   const [passwordInput, setPasswordInput] = useState('');
@@ -306,6 +338,100 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
         <p className="font-mono text-xs tracking-wider text-emerald-300 uppercase">
           Initializing COSMIC Admin...
         </p>
+      </div>
+    );
+  }
+
+  // 1.5 Developer Verification Code Gate (Strictly Admin App Only)
+  if (!devVerified) {
+    const handleVerifyDevCode = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (devCodeInput.trim() === ADMIN_DEV_VERIFICATION_CODE) {
+        saveAdminDevVerified(true);
+        setDevVerified(true);
+        setDevCodeInput('');
+        setDevCodeError(null);
+      } else {
+        setDevCodeError('Invalid developer verification code. Please enter the 6-digit Admin code.');
+      }
+    };
+
+    return (
+      <div
+        data-testid="admin-dev-code-gate"
+        className="flex h-[100dvh] w-screen items-center justify-center overflow-y-auto bg-[#050811] px-4 py-6 text-slate-100"
+      >
+        <div className="w-full max-w-md rounded-2xl border border-emerald-400/30 bg-[#0a1020] p-6 shadow-2xl">
+          <div className="mb-5 flex items-center gap-3.5">
+            <CosmicEmblemImage
+              alt="COSMIC Admin"
+              className="h-14 w-14 rounded-full border border-emerald-400/45 object-cover shadow-[0_0_24px_rgba(16,185,129,0.3)]"
+            />
+            <div>
+              <div className="inline-flex items-center gap-1.5 rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 uppercase">
+                <KeyRound className="h-3 w-3" />
+                Admin Security
+              </div>
+              <h1 className="font-display mt-1 text-lg font-bold tracking-wider text-white uppercase">
+                Developer Verification
+              </h1>
+              <p className="text-[11px] text-slate-400">
+                Enter your 6-digit Developer Verification Code to open COSMIC Admin
+              </p>
+            </div>
+          </div>
+
+          {devCodeError && (
+            <div
+              role="alert"
+              className="mb-3 rounded-xl border border-red-500/45 bg-red-500/15 px-3 py-2 text-xs text-red-200"
+            >
+              {devCodeError}
+            </div>
+          )}
+
+          <form onSubmit={handleVerifyDevCode} className="space-y-3">
+            <div className="relative">
+              <input
+                type={showDevCode ? 'text' : 'password'}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={devCodeInput}
+                onChange={(e) => {
+                  setDevCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  if (devCodeError) setDevCodeError(null);
+                }}
+                placeholder="Enter 6-digit Developer Code"
+                aria-label="Developer Verification Code"
+                data-testid="admin-dev-code-input"
+                className="min-h-[46px] w-full rounded-xl border border-white/15 bg-black/45 pr-10 pl-3.5 text-center font-mono text-base font-bold tracking-[0.35em] text-white placeholder:tracking-normal placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-slate-500 focus:border-emerald-400/60 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowDevCode((p) => !p)}
+                aria-label={showDevCode ? 'Hide verification code' : 'Show verification code'}
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+              >
+                {showDevCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={devCodeInput.length < 6}
+              data-testid="admin-dev-code-submit"
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 disabled:opacity-50"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>Verify Developer Code</span>
+            </button>
+          </form>
+
+          <p className="mt-4 border-t border-white/10 pt-3 text-center font-mono text-[10px] text-slate-400">
+            Admin App Protected · User App requires no developer code
+          </p>
+        </div>
       </div>
     );
   }
@@ -755,7 +881,11 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
 
             <button
               type="button"
-              onClick={() => void signOutAccount()}
+              onClick={() => {
+                saveAdminDevVerified(false);
+                setDevVerified(false);
+                void signOutAccount();
+              }}
               aria-label="Sign Out"
               title="Sign Out"
               className="flex h-9 items-center gap-1 rounded-xl border border-red-500/35 bg-red-500/10 px-2.5 text-xs font-semibold text-red-200 hover:bg-red-500/20"

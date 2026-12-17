@@ -2,20 +2,25 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   addQuotaUsage,
+  applyExtraTimeAdReward,
   canUseLiveKnowledge,
   canUseTextMessage,
   canUseVoiceSession,
   createDefaultUsageQuota,
   DAILY_LIMIT_REACHED_MESSAGE,
+  EXTRA_TIME_PER_AD_MS,
   FREE_BADMASH_TEXT_LIMIT_COUNT,
   FREE_BADMASH_VOICE_LIMIT_MS,
   FREE_LIVE_DATA_DAILY_LIMIT,
   FREE_NORMAL_TEXT_LIMIT_MS,
   FREE_NORMAL_VOICE_LIMIT_MS,
+  getExtraTimeAdStatus,
   getTrustedNowMs,
   isOwnerAdminEmail,
   loadCachedAuthProfile,
   loadStoredEntitlement,
+  MAX_EXTRA_TIME_ADS_BADMASH,
+  MAX_EXTRA_TIME_ADS_NORMAL,
   mergeUsageQuotas,
   OWNER_ADMIN_EMAIL,
   saveCachedAuthProfile,
@@ -189,5 +194,65 @@ describe('subscriptionEntitlements plans, free quotas & Pro unlock', () => {
 
     assert.equal(loadStoredEntitlement('u1', now + 10_000, store).isPremium, true);
     assert.equal(loadStoredEntitlement('u1', now + 120_000, store).isPremium, false);
+  });
+
+  it('grants +2 min per ad up to 20 times in Normal and 10 times separately in Badmash, resetting after 24h', () => {
+    const day1 = new Date('2026-12-10T12:00:00').getTime();
+    let quota = addQuotaUsage(
+      createDefaultUsageQuota(day1),
+      {
+        normalTextMs: undefined,
+        normalTextDeltaMs: FREE_NORMAL_TEXT_LIMIT_MS,
+        normalVoiceDeltaMs: FREE_NORMAL_VOICE_LIMIT_MS,
+        badmashTextDelta: FREE_BADMASH_TEXT_LIMIT_COUNT,
+        badmashVoiceDeltaMs: FREE_BADMASH_VOICE_LIMIT_MS,
+      } as never,
+      day1,
+    );
+
+    assert.equal(canUseTextMessage(quota, 'normal', false, day1).allowed, false);
+    assert.equal(canUseVoiceSession(quota, 'normal', false).allowed, false);
+    assert.equal(canUseTextMessage(quota, 'badmash', false, day1).allowed, false);
+    assert.equal(canUseVoiceSession(quota, 'badmash', false).allowed, false);
+
+    // Watch 1 Badmash ad -> +2m Badmash voice & +2m Badmash text window; Normal remains blocked
+    const badmashGrant = applyExtraTimeAdReward(quota, 'badmash', day1);
+    assert.equal(badmashGrant.granted, true);
+    quota = badmashGrant.quota;
+    assert.equal(quota.badmashBonusAdsCount, 1);
+    assert.equal(quota.normalBonusAdsCount, 0);
+    assert.equal(canUseTextMessage(quota, 'badmash', false, day1 + 60_000).allowed, true);
+    assert.equal(canUseTextMessage(quota, 'badmash', false, day1 + EXTRA_TIME_PER_AD_MS + 1).allowed, false);
+    assert.equal(canUseVoiceSession(quota, 'badmash', false).remainingMs, EXTRA_TIME_PER_AD_MS);
+    assert.equal(canUseTextMessage(quota, 'normal', false, day1).allowed, false);
+
+    // Exhaust remaining 9 Badmash ads (10 total)
+    for (let i = 1; i < MAX_EXTRA_TIME_ADS_BADMASH; i++) {
+      const next = applyExtraTimeAdReward(quota, 'badmash', day1 + i * 1000);
+      assert.equal(next.granted, true);
+      quota = next.quota;
+    }
+    assert.equal(getExtraTimeAdStatus(quota, 'badmash', false).remainingCount, 0);
+    assert.equal(applyExtraTimeAdReward(quota, 'badmash', day1 + 50_000).granted, false);
+
+    // Normal mode still has all 20 separate ad chances intact
+    assert.equal(getExtraTimeAdStatus(quota, 'normal', false).remainingCount, MAX_EXTRA_TIME_ADS_NORMAL);
+    for (let i = 0; i < MAX_EXTRA_TIME_ADS_NORMAL; i++) {
+      const next = applyExtraTimeAdReward(quota, 'normal', day1);
+      assert.equal(next.granted, true);
+      quota = next.quota;
+    }
+    assert.equal(getExtraTimeAdStatus(quota, 'normal', false).remainingCount, 0);
+    assert.equal(applyExtraTimeAdReward(quota, 'normal', day1).granted, false);
+
+    // Next day (after 24h rollover) -> fresh access and ad limits reset
+    const day2 = day1 + 24 * 60 * 60 * 1000;
+    const resetQuota = mergeUsageQuotas(null, quota, day2);
+    assert.equal(resetQuota.normalBonusAdsCount, 0);
+    assert.equal(resetQuota.badmashBonusAdsCount, 0);
+    assert.equal(canUseTextMessage(resetQuota, 'normal', false, day2).allowed, true);
+    assert.equal(canUseTextMessage(resetQuota, 'badmash', false, day2).allowed, true);
+    assert.equal(getExtraTimeAdStatus(resetQuota, 'badmash', false).remainingCount, MAX_EXTRA_TIME_ADS_BADMASH);
+    assert.equal(getExtraTimeAdStatus(resetQuota, 'normal', false).remainingCount, MAX_EXTRA_TIME_ADS_NORMAL);
   });
 });

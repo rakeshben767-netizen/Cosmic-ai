@@ -237,7 +237,7 @@ object UnityAdsManager {
                     rawErrorCode = error.name,
                     rawErrorMessage = message
                 )
-                if (trigger == "power_on") {
+                if (trigger == "power_on" || trigger == "extra_time") {
                     _userMessages.tryEmit("Please try again.")
                 }
                 emitRuleEvent(
@@ -297,7 +297,7 @@ object UnityAdsManager {
 
                     UnityAds.UnityAdsShowCompletionState.SKIPPED -> {
                         _counters.update { it.copy(skips = it.skips + 1) }
-                        if (trigger == "power_on") {
+                        if (trigger == "power_on" || trigger == "extra_time") {
                             _userMessages.tryEmit("Please try again.")
                         }
                         emitRuleEvent(
@@ -501,7 +501,7 @@ object UnityAdsManager {
     fun requestOrShowRewarded(trigger: String) {
         scope.launch {
             val normalizedTrigger = when (trigger) {
-                "app_load", "power_on", "interval_4m", "interval_3m" -> trigger
+                "app_load", "power_on", "interval_4m", "interval_3m", "extra_time" -> trigger
                 else -> "interval_4m"
             }
 
@@ -532,7 +532,8 @@ object UnityAdsManager {
                 return@launch
             }
 
-            if (normalizedTrigger != "power_on" &&
+            val isStrictRewarded = normalizedTrigger == "power_on" || normalizedTrigger == "extra_time"
+            if (!isStrictRewarded &&
                 sdkPhase == SdkInitPhase.INITIALIZED &&
                 interstitialPhase == PlacementLoadPhase.LOADED
             ) {
@@ -540,14 +541,14 @@ object UnityAdsManager {
                 return@launch
             }
 
-            if (normalizedTrigger == "power_on") {
-                pendingTrigger = "power_on"
+            if (isStrictRewarded) {
+                pendingTrigger = normalizedTrigger
                 if (sdkPhase == SdkInitPhase.UNINITIALIZED || sdkPhase == SdkInitPhase.FAILED) {
                     appContext?.let { initialize(it) }
                 } else if (rewardedPhase == PlacementLoadPhase.IDLE || rewardedPhase == PlacementLoadPhase.FAILED) {
                     loadRewarded()
                 }
-                schedulePendingTimeout("power_on", POWER_ON_WAIT_TIMEOUT_MS)
+                schedulePendingTimeout(normalizedTrigger, POWER_ON_WAIT_TIMEOUT_MS)
                 return@launch
             }
 
@@ -609,14 +610,14 @@ object UnityAdsManager {
 
         if (_rewardedState.value.phase == PlacementLoadPhase.LOADED) {
             showLoadedRewarded(activity, pending)
-        } else if (pending != "power_on" && _interstitialState.value.phase == PlacementLoadPhase.LOADED) {
+        } else if (pending != "power_on" && pending != "extra_time" && _interstitialState.value.phase == PlacementLoadPhase.LOADED) {
             showLoadedInterstitial(activity, pending)
         }
     }
 
     private fun resolvePendingTriggerOnError(rawReason: String? = null) {
         val pending = pendingTrigger ?: return
-        if (pending != "power_on") {
+        if (pending != "power_on" && pending != "extra_time") {
             // Keep waiting during retry/interstitial fallback window until timeout expires
             return
         }
@@ -641,7 +642,8 @@ object UnityAdsManager {
             delay(timeoutMs)
             if (pendingTrigger == expectedTrigger && activeShowTrigger == null) {
                 pendingTrigger = null
-                if (expectedTrigger == "power_on") {
+                val isStrictRewarded = expectedTrigger == "power_on" || expectedTrigger == "extra_time"
+                if (isStrictRewarded) {
                     _userMessages.tryEmit("Please try again.")
                 }
                 emitRuleEvent(
@@ -650,7 +652,7 @@ object UnityAdsManager {
                         grantPowerOn = false,
                         grantBadmashMode = false,
                         nextIntervalSec = intervalSecFor(expectedTrigger),
-                        outcome = if (expectedTrigger == "power_on") "ad_not_loaded" else "not_ready"
+                        outcome = if (isStrictRewarded) "ad_not_loaded" else "not_ready"
                     )
                 )
             }

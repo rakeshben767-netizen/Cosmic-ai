@@ -2,20 +2,26 @@ import { useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Clock,
   Crown,
   Loader2,
   Lock,
   RefreshCw,
   ShieldCheck,
   Sliders,
+  Tv,
   X,
 } from 'lucide-react';
 import type {
   CosmicFeaturesConfig,
+  CosmicMode,
   SubscriptionEntitlementState,
   SubscriptionPlanId,
+  UsageQuotaSnapshot,
 } from '../types/cosmic.ts';
 import {
+  formatResetCountdown,
+  getExtraTimeAdStatus,
   getSubscriptionPlanById,
   SUBSCRIPTION_PERKS,
   SUBSCRIPTION_PLANS,
@@ -23,6 +29,8 @@ import {
 
 interface SubscriptionModalProps {
   open: boolean;
+  mode: CosmicMode;
+  usageQuota: UsageQuotaSnapshot;
   entitlement: SubscriptionEntitlementState;
   isPremium: boolean;
   features: CosmicFeaturesConfig;
@@ -30,10 +38,14 @@ interface SubscriptionModalProps {
   billingBusy: boolean;
   billingStatusMessage: string | null;
   billingErrorMessage: string | null;
+  extraTimeAdBusy: boolean;
+  extraTimeStatusMessage: string | null;
+  extraTimeErrorMessage: string | null;
   hasNativePlayBilling: boolean;
   onClose: () => void;
   onPurchasePlan: (planId: SubscriptionPlanId) => Promise<void>;
   onRestorePurchases: () => Promise<void>;
+  onWatchAdForExtraTime: (targetMode: CosmicMode) => void;
   onUpdateFeatures: (patch: Partial<CosmicFeaturesConfig>) => void;
 }
 
@@ -52,6 +64,8 @@ const PRO_CUSTOM_TOGGLES: Array<{
 
 export function SubscriptionModal({
   open,
+  mode,
+  usageQuota,
   entitlement,
   isPremium,
   features,
@@ -59,10 +73,14 @@ export function SubscriptionModal({
   billingBusy,
   billingStatusMessage,
   billingErrorMessage,
+  extraTimeAdBusy,
+  extraTimeStatusMessage,
+  extraTimeErrorMessage,
   hasNativePlayBilling,
   onClose,
   onPurchasePlan,
   onRestorePurchases,
+  onWatchAdForExtraTime,
   onUpdateFeatures,
 }: SubscriptionModalProps) {
   const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionPlanId>(
@@ -72,6 +90,10 @@ export function SubscriptionModal({
   if (!open) return null;
 
   const selectedPlan = getSubscriptionPlanById(selectedPlanId);
+  const normalExtraStatus = getExtraTimeAdStatus(usageQuota, 'normal', isPremium);
+  const badmashExtraStatus = getExtraTimeAdStatus(usageQuota, 'badmash', isPremium);
+  const activeExtraStatus = mode === 'badmash' ? badmashExtraStatus : normalExtraStatus;
+  const resetInLabel = formatResetCountdown();
 
   return (
     <div
@@ -183,9 +205,9 @@ export function SubscriptionModal({
                 })}
               </div>
 
-              {/* Google Play Billing Actions */}
+              {/* Google Play Billing Actions + Watch Ads for +2 Min Option Below */}
               {!isPremium && (
-                <div className="space-y-2 pt-1">
+                <div className="space-y-3 pt-1">
                   <button
                     type="button"
                     disabled={billingBusy}
@@ -202,6 +224,105 @@ export function SubscriptionModal({
                       Continue with Google Play — {selectedPlan.inrLabel}
                     </span>
                   </button>
+
+                  {/* Watch Ads Option Below Upgrade */}
+                  <div
+                    data-testid="watch-ads-extra-time-card"
+                    className="rounded-xl border border-cyan-400/30 bg-[#0b1528] p-3.5 shadow-inner"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Tv className="h-4 w-4 text-cyan-300" />
+                        <span className="text-xs font-extrabold tracking-wide text-white uppercase">
+                          You want more time? So watch ads
+                        </span>
+                      </div>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] text-cyan-200/90">
+                        <Clock className="h-3 w-3" />
+                        24h reset in {resetInLabel}
+                      </span>
+                    </div>
+
+                    <p className="mt-1.5 text-[11px] leading-snug text-slate-300">
+                      Watch 1 ad to unlock <strong className="text-cyan-200">+2 minutes</strong>.
+                      Separate daily limits: <strong className="text-sky-200">Normal {normalExtraStatus.remainingCount}/20 left</strong> ·{' '}
+                      <strong className="text-rose-200">Badmash {badmashExtraStatus.remainingCount}/10 left</strong>. Fresh access resets after 24h.
+                    </p>
+
+                    {extraTimeStatusMessage && (
+                      <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                        <span>{extraTimeStatusMessage}</span>
+                      </div>
+                    )}
+
+                    {extraTimeErrorMessage && (
+                      <div className="mt-2 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] text-red-200">
+                        {extraTimeErrorMessage}
+                      </div>
+                    )}
+
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        disabled={extraTimeAdBusy || !normalExtraStatus.allowed}
+                        onClick={() => onWatchAdForExtraTime('normal')}
+                        data-testid="watch-ad-normal-button"
+                        className={`flex min-h-[42px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
+                          mode === 'normal'
+                            ? 'border-sky-400/70 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30'
+                            : 'border-white/15 bg-white/5 text-slate-200 hover:border-sky-400/40'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          {extraTimeAdBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                          ) : (
+                            <Tv className="h-3.5 w-3.5 text-sky-300" />
+                          )}
+                          <span>Normal +2 min</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-sky-200">
+                          {normalExtraStatus.allowed
+                            ? `${normalExtraStatus.remainingCount}/20 left`
+                            : 'Wait 24h'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={extraTimeAdBusy || !badmashExtraStatus.allowed}
+                        onClick={() => onWatchAdForExtraTime('badmash')}
+                        data-testid="watch-ad-badmash-button"
+                        className={`flex min-h-[42px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
+                          mode === 'badmash'
+                            ? 'border-rose-400/70 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                            : 'border-white/15 bg-white/5 text-slate-200 hover:border-rose-400/40'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          {extraTimeAdBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-300" />
+                          ) : (
+                            <Tv className="h-3.5 w-3.5 text-rose-300" />
+                          )}
+                          <span>Badmash +2 min</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-rose-200">
+                          {badmashExtraStatus.allowed
+                            ? `${badmashExtraStatus.remainingCount}/10 left`
+                            : 'Wait 24h'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {!activeExtraStatus.allowed && (
+                      <p className="mt-2 font-mono text-[10px] text-amber-200/90">
+                        {mode === 'badmash' ? 'Badmash' : 'Normal'} mode watch-ad chances finished
+                        for today. Fresh access resets after 24h ({resetInLabel}), or upgrade above.
+                      </p>
+                    )}
+                  </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                     <button

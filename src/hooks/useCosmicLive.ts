@@ -41,6 +41,7 @@ import {
   evaluatePowerOnRequest,
   getAdIntervalForMode,
   resolveRewardedAdOutcome,
+  shouldGrantExtraTimeForOutcome,
   type AdTriggerState,
 } from '../utils/adTriggerEngine.ts';
 import {
@@ -62,6 +63,7 @@ import {
 } from '../utils/chatHistoryDb.ts';
 import {
   addQuotaUsage,
+  applyExtraTimeAdReward,
   canUseLiveKnowledge,
   canUseTextMessage,
   canUseVoiceSession,
@@ -69,6 +71,8 @@ import {
   createFreeEntitlementState,
   DAILY_LIMIT_REACHED_MESSAGE,
   formatLocalDateKey,
+  formatResetCountdown,
+  getExtraTimeAdStatus,
   getTrustedNowMs,
   isEntitlementCurrentlyActive,
   isOwnerAdminEmail,
@@ -457,6 +461,10 @@ export function useCosmicLive() {
   const [billingBusy, setBillingBusy] = useState<boolean>(false);
   const [billingStatusMessage, setBillingStatusMessage] = useState<string | null>(null);
   const [billingErrorMessage, setBillingErrorMessage] = useState<string | null>(null);
+  const [extraTimeAdBusy, setExtraTimeAdBusy] = useState<boolean>(false);
+  const [extraTimeStatusMessage, setExtraTimeStatusMessage] = useState<string | null>(null);
+  const [extraTimeErrorMessage, setExtraTimeErrorMessage] = useState<string | null>(null);
+  const extraTimeTargetModeRef = useRef<CosmicMode>('normal');
   const [badmash15PlusAcknowledged, setBadmash15PlusAcknowledged] = useState<boolean>(() =>
     loadBooleanStorageFlag(BADMASH_15PLUS_ACK_KEY),
   );
@@ -914,7 +922,10 @@ export function useCosmicLive() {
                 mergedQuota.normalVoiceMs > cloudQuota.normalVoiceMs ||
                 mergedQuota.badmashTextCount > cloudQuota.badmashTextCount ||
                 mergedQuota.badmashVoiceMs > cloudQuota.badmashVoiceMs ||
-                mergedQuota.liveSearchCount > cloudQuota.liveSearchCount
+                mergedQuota.liveSearchCount > cloudQuota.liveSearchCount ||
+                mergedQuota.normalBonusAdsCount > cloudQuota.normalBonusAdsCount ||
+                mergedQuota.badmashBonusAdsCount > cloudQuota.badmashBonusAdsCount ||
+                mergedQuota.badmashTextBonusUntilMs > cloudQuota.badmashTextBonusUntilMs
               ) {
                 void syncDailyQuotaToCloud(user.uid, mergedQuota).catch(() => {});
               }
@@ -3156,6 +3167,36 @@ export function useCosmicLive() {
         } else {
           setPowerOnAdNotice('Please try again.');
         }
+      } else if (trigger === 'extra_time') {
+        setExtraTimeAdBusy(false);
+        const targetMode = extraTimeTargetModeRef.current;
+        const granted = shouldGrantExtraTimeForOutcome(trigger, outcome, hasNativeBridge);
+        if (!granted) {
+          setExtraTimeStatusMessage(null);
+          setExtraTimeErrorMessage('Watch full ad to get +2 minutes. Please try again.');
+          return;
+        }
+        const trustedNow = getTrustedNowMs();
+        const reward = applyExtraTimeAdReward(usageQuotaRef.current, targetMode, trustedNow);
+        if (!reward.granted) {
+          setExtraTimeStatusMessage(null);
+          setExtraTimeErrorMessage(
+            `${targetMode === 'badmash' ? 'Badmash' : 'Normal'} mode watch-ad limit over. Fresh access resets after 24h (${formatResetCountdown(trustedNow)}).`,
+          );
+          return;
+        }
+        usageQuotaRef.current = reward.quota;
+        setUsageQuota(reward.quota);
+        if (userUidRef.current) {
+          saveUserUsageQuota(userUidRef.current, reward.quota);
+          void syncDailyQuotaToCloud(userUidRef.current, reward.quota).catch(() => {});
+        }
+        setExtraTimeErrorMessage(null);
+        setExtraTimeStatusMessage(
+          `+2 minutes unlocked for ${targetMode === 'badmash' ? 'Badmash' : 'Normal'} mode (${reward.status.remainingCount}/${reward.status.maxCount} left today).`,
+        );
+        setUpgradePromptReason(null);
+        setErrorMessage(null);
       }
     },
     [addLog, connect],
@@ -3167,6 +3208,9 @@ export function useCosmicLive() {
         if (trigger === 'power_on') {
           void connect();
         }
+        if (trigger === 'extra_time') {
+          setExtraTimeAdBusy(false);
+        }
         return;
       }
       const bridge = getCosmicNativeBridge();
@@ -3174,13 +3218,15 @@ export function useCosmicLive() {
         if (adWatchdogTimerRef.current !== null) {
           clearTimeout(adWatchdogTimerRef.current);
         }
-        // Watchdog ensures ad state NEVER deadlocks; NEVER grants Power On without ad completion
-        const watchdogMs = trigger === 'power_on' ? 15_000 : 20_000;
+        // Watchdog ensures ad state NEVER deadlocks; NEVER grants Power On or Extra Time without ad completion
+        const watchdogMs = trigger === 'power_on' || trigger === 'extra_time' ? 15_000 : 20_000;
         adWatchdogTimerRef.current = window.setTimeout(() => {
           if (trigger === 'power_on') {
             if (adTriggerStateRef.current.pendingPowerOn) {
               handleAdResolution('power_on', 'ad_not_loaded');
             }
+          } else if (trigger === 'extra_time') {
+            handleAdResolution('extra_time', 'ad_not_loaded');
           } else if (adTriggerStateRef.current.isAdActive) {
             handleAdResolution(trigger, 'not_ready');
           }
@@ -3189,17 +3235,44 @@ export function useCosmicLive() {
           .triggerRewardedAd(trigger)
           .then((res) => {
             if (!res.ok) {
-              handleAdResolution(trigger, trigger === 'power_on' ? 'ad_not_loaded' : 'not_ready');
+              handleAdResolution(
+                trigger,
+                trigger === 'power_on' || trigger === 'extra_time' ? 'ad_not_loaded' : 'not_ready',
+              );
             }
           })
           .catch(() => {
-            handleAdResolution(trigger, trigger === 'power_on' ? 'ad_not_loaded' : 'not_ready');
+            handleAdResolution(
+              trigger,
+              trigger === 'power_on' || trigger === 'extra_time' ? 'ad_not_loaded' : 'not_ready',
+            );
           });
       } else {
         handleAdResolution(trigger, 'fallback_no_fill_or_error');
       }
     },
     [connect, handleAdResolution, isAdminApp],
+  );
+
+  const watchAdForExtraTime = useCallback(
+    (targetMode: CosmicMode) => {
+      if (extraTimeAdBusy || isPremiumRef.current || isAdminApp) return;
+      const trustedNow = getTrustedNowMs();
+      const status = getExtraTimeAdStatus(usageQuotaRef.current, targetMode, false);
+      if (!status.allowed) {
+        setExtraTimeStatusMessage(null);
+        setExtraTimeErrorMessage(
+          `${targetMode === 'badmash' ? 'Badmash' : 'Normal'} mode watch-ad limit (${status.maxCount}/day) is over. Fresh access resets after 24h (${formatResetCountdown(trustedNow)}).`,
+        );
+        return;
+      }
+      extraTimeTargetModeRef.current = targetMode;
+      setExtraTimeErrorMessage(null);
+      setExtraTimeStatusMessage(null);
+      setExtraTimeAdBusy(true);
+      dispatchRewardedAdTrigger('extra_time');
+    },
+    [dispatchRewardedAdTrigger, extraTimeAdBusy, isAdminApp],
   );
 
   const requestPowerOnWithAd = useCallback(() => {
@@ -4307,7 +4380,8 @@ export function useCosmicLive() {
         raw.trigger === 'app_load' ||
         raw.trigger === 'power_on' ||
         raw.trigger === 'interval_4m' ||
-        raw.trigger === 'interval_3m'
+        raw.trigger === 'interval_3m' ||
+        raw.trigger === 'extra_time'
           ? raw.trigger
           : 'interval_4m';
       const outcome: AdResolutionOutcome =
@@ -4834,6 +4908,9 @@ export function useCosmicLive() {
     billingBusy,
     billingStatusMessage,
     billingErrorMessage,
+    extraTimeAdBusy,
+    extraTimeStatusMessage,
+    extraTimeErrorMessage,
     badmash15PlusAcknowledged,
     pendingBadmashDisclaimerOpen,
     blockedMessageIds,
@@ -4842,6 +4919,8 @@ export function useCosmicLive() {
     openSubscriptionModal: (reason?: string) => {
       setUpgradePromptReason(reason || null);
       setBillingErrorMessage(null);
+      setExtraTimeErrorMessage(null);
+      setExtraTimeStatusMessage(null);
       setSubscriptionModalOpen(true);
     },
     closeSubscriptionModal: () => {
@@ -4850,6 +4929,7 @@ export function useCosmicLive() {
     },
     purchaseSubscriptionPlan,
     restorePlayPurchases,
+    watchAdForExtraTime,
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,

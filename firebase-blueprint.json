@@ -281,6 +281,15 @@
         "liveSearchCount": {
           "type": "integer"
         },
+        "normalBonusAdsCount": {
+          "type": "integer"
+        },
+        "badmashBonusAdsCount": {
+          "type": "integer"
+        },
+        "badmashTextBonusUntilMs": {
+          "type": "integer"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

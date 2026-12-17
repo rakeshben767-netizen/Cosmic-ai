@@ -262,6 +262,9 @@ service cloud.firestore {
         'badmashTextCount',
         'badmashVoiceMs',
         'liveSearchCount',
+        'normalBonusAdsCount',
+        'badmashBonusAdsCount',
+        'badmashTextBonusUntilMs',
         'createdAt',
         'updatedAt'
       ])
@@ -272,6 +275,9 @@ service cloud.firestore {
       && data.badmashTextCount is int && data.badmashTextCount >= 0 && data.badmashTextCount <= 10000
       && data.badmashVoiceMs is int && data.badmashVoiceMs >= 0 && data.badmashVoiceMs <= 86400000
       && data.liveSearchCount is int && data.liveSearchCount >= 0 && data.liveSearchCount <= 10000
+      && (!('normalBonusAdsCount' in data) || (data.normalBonusAdsCount is int && data.normalBonusAdsCount >= 0 && data.normalBonusAdsCount <= 20))
+      && (!('badmashBonusAdsCount' in data) || (data.badmashBonusAdsCount is int && data.badmashBonusAdsCount >= 0 && data.badmashBonusAdsCount <= 10))
+      && (!('badmashTextBonusUntilMs' in data) || (data.badmashTextBonusUntilMs is int && data.badmashTextBonusUntilMs >= 0 && data.badmashTextBonusUntilMs <= 9999999999999))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -427,6 +433,8 @@ service cloud.firestore {
           && isValidId(dateKey)
           && isOwner(userId)
           && isValidDailyUsage(incoming(), userId, dateKey)
+          && (!('normalBonusAdsCount' in incoming()) || incoming().normalBonusAdsCount <= 1)
+          && (!('badmashBonusAdsCount' in incoming()) || incoming().badmashBonusAdsCount <= 1)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
@@ -441,7 +449,12 @@ service cloud.firestore {
           && incoming().normalVoiceMs >= existing().normalVoiceMs
           && incoming().badmashTextCount >= existing().badmashTextCount
           && incoming().badmashVoiceMs >= existing().badmashVoiceMs
-          && incoming().liveSearchCount >= existing().liveSearchCount;
+          && incoming().liveSearchCount >= existing().liveSearchCount
+          && incoming().get('normalBonusAdsCount', 0) >= existing().get('normalBonusAdsCount', 0)
+          && incoming().get('normalBonusAdsCount', 0) <= existing().get('normalBonusAdsCount', 0) + 1
+          && incoming().get('badmashBonusAdsCount', 0) >= existing().get('badmashBonusAdsCount', 0)
+          && incoming().get('badmashBonusAdsCount', 0) <= existing().get('badmashBonusAdsCount', 0) + 1
+          && incoming().get('badmashTextBonusUntilMs', 0) >= existing().get('badmashTextBonusUntilMs', 0);
         allow delete: if false;
       }
 

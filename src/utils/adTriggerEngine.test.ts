@@ -9,21 +9,41 @@ import {
   createInitialAdTriggerState,
   evaluateAppLoadTrigger,
   evaluatePowerOnRequest,
+  INITIAL_APP_AD_DELAY_MS,
   resolveRewardedAdOutcome,
 } from './adTriggerEngine.ts';
 
 describe('adTriggerEngine Rewarded-only state rules', () => {
-  it('triggers a rewarded ad once on app load and resets 4m timer on resolution', () => {
+  it('does not fire an immediate ad on app open and triggers the initial ad at 3 minutes of active time', () => {
     const initial = createInitialAdTriggerState();
-    const first = evaluateAppLoadTrigger(initial, false);
-    assert.equal(first.shouldTriggerAd, true);
-    assert.equal(first.trigger, 'app_load');
-    assert.equal(first.state.isAdActive, true);
+    const onOpen = evaluateAppLoadTrigger(initial, false);
+    assert.equal(onOpen.shouldTriggerAd, false);
+    assert.equal(onOpen.state.isAdActive, false);
 
-    const second = evaluateAppLoadTrigger(first.state, false);
-    assert.equal(second.shouldTriggerAd, false);
+    // Hidden/background time does not advance the 3-minute countdown
+    const bgStep = advanceActiveTime(onOpen.state, 120_000, false, 'normal', false);
+    assert.equal(bgStep.shouldTriggerAd, false);
+    assert.equal(bgStep.state.elapsedActiveMs, 0);
 
-    const resolved = resolveRewardedAdOutcome(first.state, 'app_load', 'completed', true, 'normal');
+    // 2 minutes visible -> not yet
+    const twoMin = advanceActiveTime(bgStep.state, 120_000, true, 'normal', false);
+    assert.equal(twoMin.shouldTriggerAd, false);
+    assert.equal(twoMin.state.elapsedActiveMs, 120_000);
+
+    // Crosses 3 minutes (180,000 ms) -> triggers initial app_load ad once
+    const threeMin = advanceActiveTime(twoMin.state, 60_000, true, 'normal', false);
+    assert.equal(threeMin.shouldTriggerAd, true);
+    assert.equal(threeMin.trigger, 'app_load');
+    assert.equal(threeMin.state.elapsedActiveMs, INITIAL_APP_AD_DELAY_MS);
+    assert.equal(threeMin.state.isAdActive, true);
+
+    const resolved = resolveRewardedAdOutcome(
+      threeMin.state,
+      'app_load',
+      'completed',
+      true,
+      'normal',
+    );
     assert.deepEqual(resolved.event, {
       ad_type: 'rewarded',
       trigger: 'app_load',
@@ -31,20 +51,19 @@ describe('adTriggerEngine Rewarded-only state rules', () => {
       grant_badmash_mode: false,
       next_interval_sec: AD_INTERVAL_SEC,
     });
+    assert.equal(resolved.state.appLoadTriggered, true);
     assert.equal(resolved.state.elapsedActiveMs, 0);
     assert.equal(resolved.state.isAdActive, false);
   });
 
-  it('fires interval_4m at 240,000 ms in Normal mode and interval_3m at 180,000 ms in Badmash mode', () => {
-    let state = createInitialAdTriggerState();
-
-    // Hidden/background time does not advance the active timer
-    const bgStep = advanceActiveTime(state, 120_000, false, 'normal', false);
-    assert.equal(bgStep.shouldTriggerAd, false);
-    assert.equal(bgStep.state.elapsedActiveMs, 0);
+  it('fires interval_4m at 240,000 ms in Normal mode and interval_3m at 180,000 ms in Badmash mode after initial ad', () => {
+    const state = {
+      ...createInitialAdTriggerState(),
+      appLoadTriggered: true,
+    };
 
     // 3 minutes visible in Normal mode -> does not fire yet (waits for 4m)
-    const normalStep1 = advanceActiveTime(bgStep.state, 180_000, true, 'normal', false);
+    const normalStep1 = advanceActiveTime(state, 180_000, true, 'normal', false);
     assert.equal(normalStep1.shouldTriggerAd, false);
     assert.equal(normalStep1.state.elapsedActiveMs, 180_000);
 

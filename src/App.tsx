@@ -133,6 +133,10 @@ export default function App() {
     billingBusy,
     billingStatusMessage,
     billingErrorMessage,
+    extraTimeAdBusy,
+    extraTimeStatusMessage,
+    extraTimeErrorMessage,
+    usageQuota,
     pendingBadmashDisclaimerOpen,
     blockedMessageIds,
     pendingPermissionDisclosure,
@@ -141,6 +145,7 @@ export default function App() {
     closeSubscriptionModal,
     purchaseSubscriptionPlan,
     restorePlayPurchases,
+    watchAdForExtraTime,
     togglePower,
     toggleMicMute,
     toggleVoiceOutput,
@@ -1282,6 +1287,8 @@ export default function App() {
       {/* Cosmic Pro Subscription & Quota Modal */}
       <SubscriptionModal
         open={subscriptionModalOpen}
+        mode={mode}
+        usageQuota={usageQuota}
         entitlement={entitlement}
         isPremium={isPremium}
         features={features}
@@ -1289,10 +1296,14 @@ export default function App() {
         billingBusy={billingBusy}
         billingStatusMessage={billingStatusMessage}
         billingErrorMessage={billingErrorMessage}
+        extraTimeAdBusy={extraTimeAdBusy}
+        extraTimeStatusMessage={extraTimeStatusMessage}
+        extraTimeErrorMessage={extraTimeErrorMessage}
         hasNativePlayBilling={bridgeRuntime.hasNativeBridge}
         onClose={closeSubscriptionModal}
         onPurchasePlan={purchaseSubscriptionPlan}
         onRestorePurchases={restorePlayPurchases}
+        onWatchAdForExtraTime={watchAdForExtraTime}
         onUpdateFeatures={updateFeatures}
       />
 

@@ -380,7 +380,12 @@ export interface AudioDiagnosticsSnapshot {
   backendLatencyMs: number | null;
 }
 
-export type AdTriggerType = 'app_load' | 'power_on' | 'interval_4m' | 'interval_3m';
+export type AdTriggerType =
+  | 'app_load'
+  | 'power_on'
+  | 'interval_4m'
+  | 'interval_3m'
+  | 'extra_time';
 
 export type AdResolutionOutcome =
   | 'completed'
@@ -421,6 +426,9 @@ export interface UsageQuotaSnapshot {
   badmashTextCount: number;
   badmashVoiceMs: number;
   liveSearchCount: number;
+  normalBonusAdsCount: number;
+  badmashBonusAdsCount: number;
+  badmashTextBonusUntilMs: number;
   updatedAt: number;
 }
 

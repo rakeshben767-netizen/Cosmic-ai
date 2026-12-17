@@ -5,6 +5,8 @@ import type {
   RewardedAdRuleEvent,
 } from '../types/cosmic.ts';
 
+export const INITIAL_APP_AD_DELAY_MS = 180_000;
+export const INITIAL_APP_AD_DELAY_SEC = 180 as const;
 export const AD_INTERVAL_MS = 240_000;
 export const AD_INTERVAL_SEC = 240 as const;
 export const BADMASH_AD_INTERVAL_MS = 180_000;
@@ -68,19 +70,8 @@ export function evaluateAppLoadTrigger(
       shouldTriggerAd: false,
     };
   }
-  if (state.appLoadTriggered || state.isAdActive) {
-    return { state, shouldTriggerAd: false };
-  }
-  return {
-    state: {
-      ...state,
-      appLoadTriggered: true,
-      isAdActive: true,
-      activeTrigger: 'app_load',
-    },
-    shouldTriggerAd: true,
-    trigger: 'app_load',
-  };
+  // Initial app-open ad is delayed until 3 minutes (INITIAL_APP_AD_DELAY_MS) of active visible time.
+  return { state, shouldTriggerAd: false };
 }
 
 export function advanceActiveTime(
@@ -92,11 +83,14 @@ export function advanceActiveTime(
 ): {
   state: AdTriggerState;
   shouldTriggerAd: boolean;
-  trigger?: 'interval_4m' | 'interval_3m';
+  trigger?: 'app_load' | 'interval_4m' | 'interval_3m';
 } {
   if (isPremium) {
     return {
-      state: state.elapsedActiveMs === 0 ? state : { ...state, elapsedActiveMs: 0, isAdActive: false, activeTrigger: null },
+      state:
+        state.elapsedActiveMs === 0
+          ? state
+          : { ...state, elapsedActiveMs: 0, isAdActive: false, activeTrigger: null },
       shouldTriggerAd: false,
     };
   }
@@ -105,8 +99,32 @@ export function advanceActiveTime(
     return { state, shouldTriggerAd: false };
   }
 
-  const { intervalMs, trigger } = getAdIntervalForMode(mode);
   const nextElapsed = state.elapsedActiveMs + deltaMs;
+
+  if (!state.appLoadTriggered) {
+    if (nextElapsed >= INITIAL_APP_AD_DELAY_MS) {
+      return {
+        state: {
+          ...state,
+          appLoadTriggered: true,
+          elapsedActiveMs: INITIAL_APP_AD_DELAY_MS,
+          isAdActive: true,
+          activeTrigger: 'app_load',
+        },
+        shouldTriggerAd: true,
+        trigger: 'app_load',
+      };
+    }
+    return {
+      state: {
+        ...state,
+        elapsedActiveMs: nextElapsed,
+      },
+      shouldTriggerAd: false,
+    };
+  }
+
+  const { intervalMs, trigger } = getAdIntervalForMode(mode);
   if (nextElapsed >= intervalMs) {
     return {
       state: {
@@ -166,6 +184,17 @@ export function evaluatePowerOnRequest(
     action: 'trigger_rewarded_ad',
     trigger: 'power_on',
   };
+}
+
+export function shouldGrantExtraTimeForOutcome(
+  trigger: AdTriggerType,
+  outcome: AdResolutionOutcome,
+  hasNativeBridge = true,
+): boolean {
+  if (trigger !== 'extra_time') return false;
+  return hasNativeBridge
+    ? outcome === 'completed'
+    : outcome === 'completed' || outcome === 'fallback_no_fill_or_error';
 }
 
 export function resolveRewardedAdOutcome(

@@ -13,6 +13,10 @@ export const FREE_BADMASH_TEXT_LIMIT_COUNT = 15;
 export const FREE_BADMASH_VOICE_LIMIT_MS = 15 * 60 * 1000;
 export const FREE_LIVE_DATA_DAILY_LIMIT = 5;
 
+export const EXTRA_TIME_PER_AD_MS = 2 * 60 * 1000;
+export const MAX_EXTRA_TIME_ADS_NORMAL = 20;
+export const MAX_EXTRA_TIME_ADS_BADMASH = 10;
+
 export const USAGE_QUOTA_STORAGE_PREFIX = 'cosmic_daily_usage_quota_v1_';
 export const ENTITLEMENT_STORAGE_PREFIX = 'cosmic_verified_entitlement_v1_';
 export const CACHED_AUTH_PROFILE_KEY = 'cosmic_cached_auth_profile_v1';
@@ -172,6 +176,9 @@ export function createDefaultUsageQuota(nowMs = getTrustedNowMs()): UsageQuotaSn
     badmashTextCount: 0,
     badmashVoiceMs: 0,
     liveSearchCount: 0,
+    normalBonusAdsCount: 0,
+    badmashBonusAdsCount: 0,
+    badmashTextBonusUntilMs: 0,
     updatedAt: nowMs,
   };
 }
@@ -197,6 +204,9 @@ export function sanitizeUsageQuota(
     badmashTextCount: clampNum(c.badmashTextCount),
     badmashVoiceMs: clampNum(c.badmashVoiceMs),
     liveSearchCount: clampNum(c.liveSearchCount),
+    normalBonusAdsCount: Math.min(MAX_EXTRA_TIME_ADS_NORMAL, clampNum(c.normalBonusAdsCount)),
+    badmashBonusAdsCount: Math.min(MAX_EXTRA_TIME_ADS_BADMASH, clampNum(c.badmashBonusAdsCount)),
+    badmashTextBonusUntilMs: Math.min(9_999_999_999_999, clampNum(c.badmashTextBonusUntilMs)),
     updatedAt: typeof c.updatedAt === 'number' && Number.isFinite(c.updatedAt) ? c.updatedAt : nowMs,
   };
 }
@@ -258,6 +268,15 @@ export function mergeUsageQuotas(
     badmashTextCount: Math.max(sa.badmashTextCount, sb.badmashTextCount),
     badmashVoiceMs: Math.max(sa.badmashVoiceMs, sb.badmashVoiceMs),
     liveSearchCount: Math.max(sa.liveSearchCount, sb.liveSearchCount),
+    normalBonusAdsCount: Math.min(
+      MAX_EXTRA_TIME_ADS_NORMAL,
+      Math.max(sa.normalBonusAdsCount, sb.normalBonusAdsCount),
+    ),
+    badmashBonusAdsCount: Math.min(
+      MAX_EXTRA_TIME_ADS_BADMASH,
+      Math.max(sa.badmashBonusAdsCount, sb.badmashBonusAdsCount),
+    ),
+    badmashTextBonusUntilMs: Math.max(sa.badmashTextBonusUntilMs, sb.badmashTextBonusUntilMs),
     updatedAt: Math.max(sa.updatedAt, sb.updatedAt, nowMs),
   };
 }
@@ -364,10 +383,119 @@ export function saveStoredEntitlement(
   }
 }
 
+export function getMaxExtraTimeAdsForMode(mode: CosmicMode): number {
+  return mode === 'badmash' ? MAX_EXTRA_TIME_ADS_BADMASH : MAX_EXTRA_TIME_ADS_NORMAL;
+}
+
+export function getExtraTimeAdStatus(
+  quota: UsageQuotaSnapshot,
+  mode: CosmicMode,
+  isPremium: boolean,
+): {
+  allowed: boolean;
+  usedCount: number;
+  maxCount: number;
+  remainingCount: number;
+  bonusMinutesGranted: number;
+} {
+  const maxCount = getMaxExtraTimeAdsForMode(mode);
+  if (isPremium) {
+    return {
+      allowed: false,
+      usedCount: 0,
+      maxCount,
+      remainingCount: 0,
+      bonusMinutesGranted: 0,
+    };
+  }
+  const rawUsed = mode === 'badmash' ? quota.badmashBonusAdsCount : quota.normalBonusAdsCount;
+  const usedCount = Math.min(maxCount, Math.max(0, Math.floor(rawUsed || 0)));
+  const remainingCount = Math.max(0, maxCount - usedCount);
+  return {
+    allowed: remainingCount > 0,
+    usedCount,
+    maxCount,
+    remainingCount,
+    bonusMinutesGranted: usedCount * 2,
+  };
+}
+
+export function applyExtraTimeAdReward(
+  quota: UsageQuotaSnapshot,
+  mode: CosmicMode,
+  nowMs = getTrustedNowMs(),
+): {
+  granted: boolean;
+  quota: UsageQuotaSnapshot;
+  status: ReturnType<typeof getExtraTimeAdStatus>;
+} {
+  const base = sanitizeUsageQuota(quota, nowMs);
+  const currentStatus = getExtraTimeAdStatus(base, mode, false);
+  if (!currentStatus.allowed) {
+    return {
+      granted: false,
+      quota: base,
+      status: currentStatus,
+    };
+  }
+
+  const nextQuota: UsageQuotaSnapshot =
+    mode === 'badmash'
+      ? {
+          ...base,
+          badmashBonusAdsCount: Math.min(
+            MAX_EXTRA_TIME_ADS_BADMASH,
+            base.badmashBonusAdsCount + 1,
+          ),
+          badmashTextBonusUntilMs:
+            Math.max(nowMs, base.badmashTextBonusUntilMs) + EXTRA_TIME_PER_AD_MS,
+          updatedAt: nowMs,
+        }
+      : {
+          ...base,
+          normalBonusAdsCount: Math.min(
+            MAX_EXTRA_TIME_ADS_NORMAL,
+            base.normalBonusAdsCount + 1,
+          ),
+          updatedAt: nowMs,
+        };
+
+  return {
+    granted: true,
+    quota: nextQuota,
+    status: getExtraTimeAdStatus(nextQuota, mode, false),
+  };
+}
+
+export function getMsUntilDailyReset(nowMs = getTrustedNowMs()): number {
+  const d = new Date(nowMs);
+  const nextMidnight = new Date(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate() + 1,
+    0,
+    0,
+    0,
+    0,
+  ).getTime();
+  return Math.max(0, nextMidnight - nowMs);
+}
+
+export function formatResetCountdown(nowMs = getTrustedNowMs()): string {
+  const ms = getMsUntilDailyReset(nowMs);
+  const totalMin = Math.max(1, Math.ceil(ms / 60_000));
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hours <= 0) return `${mins}m`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+}
+
 export function canUseTextMessage(
   quota: UsageQuotaSnapshot,
   mode: CosmicMode,
   isPremium: boolean,
+  nowMs = getTrustedNowMs(),
 ): {
   allowed: boolean;
   reason?: string;
@@ -379,7 +507,8 @@ export function canUseTextMessage(
 
   if (mode === 'badmash') {
     const remaining = Math.max(0, FREE_BADMASH_TEXT_LIMIT_COUNT - quota.badmashTextCount);
-    if (remaining <= 0) {
+    const hasBonusWindow = (quota.badmashTextBonusUntilMs || 0) > nowMs;
+    if (remaining <= 0 && !hasBonusWindow) {
       return {
         allowed: false,
         reason: DAILY_LIMIT_REACHED_MESSAGE,
@@ -392,7 +521,10 @@ export function canUseTextMessage(
     };
   }
 
-  const remainingMs = Math.max(0, FREE_NORMAL_TEXT_LIMIT_MS - quota.normalTextMs);
+  const normalBonusMs =
+    Math.min(MAX_EXTRA_TIME_ADS_NORMAL, Math.max(0, quota.normalBonusAdsCount || 0)) *
+    EXTRA_TIME_PER_AD_MS;
+  const remainingMs = Math.max(0, FREE_NORMAL_TEXT_LIMIT_MS + normalBonusMs - quota.normalTextMs);
   if (remainingMs <= 0) {
     return {
       allowed: false,
@@ -424,7 +556,13 @@ export function canUseVoiceSession(
     };
   }
 
-  const limitMs = mode === 'badmash' ? FREE_BADMASH_VOICE_LIMIT_MS : FREE_NORMAL_VOICE_LIMIT_MS;
+  const baseLimitMs =
+    mode === 'badmash' ? FREE_BADMASH_VOICE_LIMIT_MS : FREE_NORMAL_VOICE_LIMIT_MS;
+  const bonusAds =
+    mode === 'badmash'
+      ? Math.min(MAX_EXTRA_TIME_ADS_BADMASH, Math.max(0, quota.badmashBonusAdsCount || 0))
+      : Math.min(MAX_EXTRA_TIME_ADS_NORMAL, Math.max(0, quota.normalBonusAdsCount || 0));
+  const limitMs = baseLimitMs + bonusAds * EXTRA_TIME_PER_AD_MS;
   const usedMs = mode === 'badmash' ? quota.badmashVoiceMs : quota.normalVoiceMs;
   const remainingMs = Math.max(0, limitMs - usedMs);
 
@@ -485,6 +623,9 @@ export function addQuotaUsage(
     badmashTextCount: base.badmashTextCount + Math.max(0, Math.floor(update.badmashTextDelta ?? 0)),
     badmashVoiceMs: base.badmashVoiceMs + Math.max(0, Math.floor(update.badmashVoiceDeltaMs ?? 0)),
     liveSearchCount: base.liveSearchCount + Math.max(0, Math.floor(update.liveSearchDelta ?? 0)),
+    normalBonusAdsCount: base.normalBonusAdsCount,
+    badmashBonusAdsCount: base.badmashBonusAdsCount,
+    badmashTextBonusUntilMs: base.badmashTextBonusUntilMs,
     updatedAt: nowMs,
   };
 }
