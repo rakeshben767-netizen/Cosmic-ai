@@ -1589,6 +1589,46 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
                     </form>
                   )}
 
+                  {isBadmash && awaitingDevVerification && !developerRespectMode && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const code = quickDevCode.trim();
+                        if (!code || isChatResponding) return;
+                        setQuickDevCode('');
+                        void sendTextMessage(code);
+                      }}
+                      data-testid="admin-inline-dev-verify"
+                      className="flex flex-col gap-2 rounded-xl border border-amber-400/40 bg-[#171107]/95 px-3 py-2 text-xs shadow-xl sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex items-center gap-1.5 text-amber-200">
+                        <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        <span className="font-semibold">
+                          Badmash asked for Developer Verification Code (type in chat or here):
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={quickDevCode}
+                          onChange={(e) => setQuickDevCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-digit code"
+                          aria-label="Developer Verification Code"
+                          className="min-h-[34px] w-32 rounded-lg border border-white/15 bg-black/50 px-2.5 font-mono text-xs tracking-widest text-white placeholder:tracking-normal focus:border-amber-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={quickDevCode.length < 6 || isChatResponding}
+                          className="min-h-[34px] rounded-lg bg-amber-400 px-3 text-[11px] font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                        >
+                          Unlock Respect
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
                   <form
                     onSubmit={handleSendText}
                     className={`flex w-full items-end gap-1.5 rounded-3xl border px-3.5 py-1.5 backdrop-blur-xl sm:gap-2 sm:px-4 sm:py-2 ${

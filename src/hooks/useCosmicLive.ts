@@ -565,6 +565,44 @@ export function useCosmicLive() {
     },
     [isAdminApp],
   );
+
+  const ADMIN_RESPECT_STORAGE_KEY = 'cosmic_admin_respect_mode_v1';
+  const [developerRespectMode, setDeveloperRespectMode] = useState<boolean>(() => {
+    if (!isAdminApp || typeof window === 'undefined') return false;
+    try {
+      return window.sessionStorage.getItem(ADMIN_RESPECT_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [awaitingDevVerification, setAwaitingDevVerification] = useState<boolean>(false);
+  const [devVerifyBusy, setDevVerifyBusy] = useState<boolean>(false);
+  const [devVerifyError, setDevVerifyError] = useState<string | null>(null);
+  const developerRespectModeRef = useRef<boolean>(developerRespectMode);
+  const awaitingDevVerificationRef = useRef<boolean>(false);
+
+  const syncDeveloperRespectState = useCallback(
+    (respectOn: boolean, awaitingOn: boolean) => {
+      const safeRespect = Boolean(isAdminApp && respectOn);
+      const safeAwaiting = Boolean(isAdminApp && !safeRespect && awaitingOn);
+      developerRespectModeRef.current = safeRespect;
+      awaitingDevVerificationRef.current = safeAwaiting;
+      setDeveloperRespectMode(safeRespect);
+      setAwaitingDevVerification(safeAwaiting);
+      if (typeof window !== 'undefined') {
+        try {
+          if (safeRespect) {
+            window.sessionStorage.setItem(ADMIN_RESPECT_STORAGE_KEY, 'true');
+          } else {
+            window.sessionStorage.removeItem(ADMIN_RESPECT_STORAGE_KEY);
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+    },
+    [isAdminApp],
+  );
   const isPremium = isEntitlementCurrentlyActive(entitlement) || isOwner || isAdminApp;
   const isAdFreeUnlimited = isPremium;
   const isBanned = Boolean(userProfile?.isBanned && !isOwner);
@@ -1903,6 +1941,21 @@ export function useCosmicLive() {
           'knowledge',
           `Live search (${msg.result.category}): "${msg.result.query}" -> ${msg.result.items.length} results (offline=${msg.result.offline})`,
         );
+        return;
+      }
+
+      if (msg.type === 'dev_respect_status') {
+        if (isAdminApp) {
+          syncDeveloperRespectState(
+            Boolean(msg.developerRespectMode),
+            Boolean(msg.awaitingDevVerification),
+          );
+          if (msg.error) {
+            setDevVerifyError(msg.error);
+          } else {
+            setDevVerifyError(null);
+          }
+        }
         return;
       }
 
