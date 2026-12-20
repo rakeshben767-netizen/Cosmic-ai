@@ -184,6 +184,7 @@ interface ServerWsMessage {
     | 'output_transcript'
     | 'tool_call'
     | 'knowledge_sources'
+    | 'dev_respect_status'
     | 'pong'
     | 'error';
   mode?: CosmicMode;
@@ -197,6 +198,8 @@ interface ServerWsMessage {
   resumable?: boolean;
   timeLeft?: string;
   verified?: boolean;
+  developerRespectMode?: boolean;
+  awaitingDevVerification?: boolean;
   data?: string;
   mimeType?: string;
   text?: string;
@@ -205,6 +208,7 @@ interface ServerWsMessage {
   code?: string;
   retryable?: boolean;
   message?: string;
+  error?: string;
   calls?: ToolCallPayload[];
   result?: LiveKnowledgeSearchResult;
   ts?: number;
@@ -523,6 +527,44 @@ export function useCosmicLive() {
   );
 
   const isOwner = isOwnerAdminEmail(userProfile?.email);
+
+  const ADMIN_RESPECT_STORAGE_KEY = 'cosmic_admin_respect_mode_v1';
+  const [developerRespectMode, setDeveloperRespectMode] = useState<boolean>(() => {
+    if (!isAdminApp || typeof window === 'undefined') return false;
+    try {
+      return window.sessionStorage.getItem(ADMIN_RESPECT_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [awaitingDevVerification, setAwaitingDevVerification] = useState<boolean>(false);
+  const [devVerifyBusy, setDevVerifyBusy] = useState<boolean>(false);
+  const [devVerifyError, setDevVerifyError] = useState<string | null>(null);
+  const developerRespectModeRef = useRef<boolean>(developerRespectMode);
+  const awaitingDevVerificationRef = useRef<boolean>(false);
+
+  const syncDeveloperRespectState = useCallback(
+    (respectOn: boolean, awaitingOn: boolean) => {
+      const safeRespect = Boolean(isAdminApp && respectOn);
+      const safeAwaiting = Boolean(isAdminApp && !safeRespect && awaitingOn);
+      developerRespectModeRef.current = safeRespect;
+      awaitingDevVerificationRef.current = safeAwaiting;
+      setDeveloperRespectMode(safeRespect);
+      setAwaitingDevVerification(safeAwaiting);
+      if (typeof window !== 'undefined') {
+        try {
+          if (safeRespect) {
+            window.sessionStorage.setItem(ADMIN_RESPECT_STORAGE_KEY, 'true');
+          } else {
+            window.sessionStorage.removeItem(ADMIN_RESPECT_STORAGE_KEY);
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
+    },
+    [isAdminApp],
+  );
   const isPremium = isEntitlementCurrentlyActive(entitlement) || isOwner || isAdminApp;
   const isAdFreeUnlimited = isPremium;
   const isBanned = Boolean(userProfile?.isBanned && !isOwner);
@@ -1864,6 +1906,21 @@ export function useCosmicLive() {
         return;
       }
 
+      if (msg.type === 'dev_respect_status') {
+        if (isAdminApp) {
+          syncDeveloperRespectState(
+            Boolean(msg.developerRespectMode),
+            Boolean(msg.awaitingDevVerification),
+          );
+          if (msg.error) {
+            setDevVerifyError(msg.error);
+          } else {
+            setDevVerifyError(null);
+          }
+        }
+        return;
+      }
+
       if (msg.type === 'audio' && msg.data) {
         await playPcmChunk(msg.data, msg.mimeType || 'audio/pcm;rate=24000');
         return;
@@ -2291,19 +2348,31 @@ export function useCosmicLive() {
             'gemini',
             `WebSocket open -> ${wsUrl} (resumeHandle=${resumeHandleRef.current ? 'present' : 'none'})`,
           );
-          ws.send(
-            JSON.stringify({
-              type: 'connect',
-              badmashMode: modeRef.current === 'badmash',
-              resumeHandle: resumeHandleRef.current,
-              features: featuresRef.current,
-              conversationMemory: buildUnifiedMemoryContextEntries(
-                unifiedConversationsRef.current,
-                activeSessionIdRef.current,
-                transcriptsRef.current,
-              ),
-            }),
-          );
+          void (async () => {
+            const idToken = isAdminApp ? await getCurrentUserIdToken() : null;
+            if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+            ws.send(
+              JSON.stringify({
+                type: 'connect',
+                badmashMode: modeRef.current === 'badmash',
+                appFlavor,
+                ...(idToken ? { idToken } : {}),
+                ...(isAdminApp && isOwnerRef.current
+                  ? {
+                      developerRespectMode: developerRespectModeRef.current,
+                      awaitingDevVerification: awaitingDevVerificationRef.current,
+                    }
+                  : {}),
+                resumeHandle: resumeHandleRef.current,
+                features: featuresRef.current,
+                conversationMemory: buildUnifiedMemoryContextEntries(
+                  unifiedConversationsRef.current,
+                  activeSessionIdRef.current,
+                  transcriptsRef.current,
+                ),
+              }),
+            );
+          })();
 
           if (pingIntervalRef.current !== null) clearInterval(pingIntervalRef.current);
           const sendTimestampedPing = () => {
@@ -2662,6 +2731,13 @@ export function useCosmicLive() {
         const requestBody = JSON.stringify({
           message: trimmed,
           mode: activeModeAtSend,
+          appFlavor,
+          ...(isAdminApp && isOwnerRef.current
+            ? {
+                developerRespectMode: developerRespectModeRef.current,
+                awaitingDevVerification: awaitingDevVerificationRef.current,
+              }
+            : {}),
           features: featuresRef.current,
           recentResponses: recentCosmicOpeners,
           conversationMemory: buildUnifiedMemoryContextEntries(
@@ -2679,6 +2755,8 @@ export function useCosmicLive() {
             mode?: CosmicMode;
             liveKnowledge?: LiveKnowledgeSearchResult | null;
             clientToolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+            developerRespectMode?: boolean;
+            awaitingDevVerification?: boolean;
             error?: string;
           } | null;
           errorMessage?: string;
@@ -2756,11 +2834,11 @@ export function useCosmicLive() {
         const streamController = new AbortController();
         let streamIdleTimer: number | null = window.setTimeout(
           () => streamController.abort(),
-          35000,
+          16000,
         );
         const resetStreamIdleTimer = () => {
           if (streamIdleTimer !== null) clearTimeout(streamIdleTimer);
-          streamIdleTimer = window.setTimeout(() => streamController.abort(), 30000);
+          streamIdleTimer = window.setTimeout(() => streamController.abort(), 20000);
         };
         try {
           const streamBase = candidateBases[0];
@@ -2782,6 +2860,8 @@ export function useCosmicLive() {
               mode?: CosmicMode;
               liveKnowledge?: LiveKnowledgeSearchResult | null;
               clientToolCalls?: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+              developerRespectMode?: boolean;
+              awaitingDevVerification?: boolean;
             } | null = null;
             let sseError: string | null = null;
 
@@ -2814,6 +2894,8 @@ export function useCosmicLive() {
                       name: string;
                       args: Record<string, unknown>;
                     }>;
+                    developerRespectMode?: boolean;
+                    awaitingDevVerification?: boolean;
                     error?: string;
                   };
                   if (ev.type === 'status' && ev.message) {
@@ -2846,6 +2928,16 @@ export function useCosmicLive() {
               setDiagnostics((prev) => ({ ...prev, backendLatencyMs: rttMs }));
               setStreamingReply(null);
               setLiveSearchStatus(null);
+              if (
+                isAdminApp &&
+                (typeof donePayload.developerRespectMode === 'boolean' ||
+                  typeof donePayload.awaitingDevVerification === 'boolean')
+              ) {
+                syncDeveloperRespectState(
+                  Boolean(donePayload.developerRespectMode),
+                  Boolean(donePayload.awaitingDevVerification),
+                );
+              }
               await handleClientToolsAndSpeech(
                 donePayload.reply,
                 donePayload.mode || activeModeAtSend,
@@ -2888,7 +2980,7 @@ export function useCosmicLive() {
         setLiveSearchStatus(null);
 
         // 2. Standard JSON fallback (/api/chat) with timeout & automatic transient network retries
-        const maxFallbackAttempts = Math.max(3, candidateBases.length);
+        const maxFallbackAttempts = Math.max(2, candidateBases.length);
         for (let attempt = 0; attempt < maxFallbackAttempts; attempt++) {
           const targetBase = candidateBases[Math.min(attempt, candidateBases.length - 1)];
           try {
@@ -2899,7 +2991,7 @@ export function useCosmicLive() {
                 headers: reqHeaders,
                 body: requestBody,
               },
-              28000,
+              16000,
             );
             parsedResult = await safeParseJsonResponse(res, 'Cosmic Chat API');
             const looksLikeWarmupHtml =
@@ -2922,7 +3014,7 @@ export function useCosmicLive() {
               attempt < maxFallbackAttempts - 1 &&
               (looksLikeWarmupHtml || isTransientNetworkFailure(null, res.status))
             ) {
-              await new Promise((resolve) => window.setTimeout(resolve, 750 * (attempt + 1)));
+              await new Promise((resolve) => window.setTimeout(resolve, 450 * (attempt + 1)));
               continue;
             }
             break;
@@ -2933,7 +3025,7 @@ export function useCosmicLive() {
                 'network',
                 `Chat request blip (attempt ${attempt + 1}/${maxFallbackAttempts}), retrying...`,
               );
-              await new Promise((resolve) => window.setTimeout(resolve, 750 * (attempt + 1)));
+              await new Promise((resolve) => window.setTimeout(resolve, 450 * (attempt + 1)));
               continue;
             }
             throw fallbackErr;
@@ -2954,6 +3046,17 @@ export function useCosmicLive() {
           setErrorMessage(errMsg);
           addLog('error', 'gemini', `Text chat failed: ${errMsg}`);
           return;
+        }
+
+        if (
+          isAdminApp &&
+          (typeof data.developerRespectMode === 'boolean' ||
+            typeof data.awaitingDevVerification === 'boolean')
+        ) {
+          syncDeveloperRespectState(
+            Boolean(data.developerRespectMode),
+            Boolean(data.awaitingDevVerification),
+          );
         }
 
         await handleClientToolsAndSpeech(
@@ -3056,6 +3159,13 @@ export function useCosmicLive() {
           JSON.stringify({
             type: 'set_mode',
             badmashMode: next === 'badmash',
+            appFlavor,
+            ...(isAdminApp && isOwnerRef.current
+              ? {
+                  developerRespectMode: developerRespectModeRef.current,
+                  awaitingDevVerification: awaitingDevVerificationRef.current,
+                }
+              : {}),
             features: featuresRef.current,
             conversationMemory: buildUnifiedMemoryContextEntries(
               unifiedConversationsRef.current,
@@ -3066,7 +3176,7 @@ export function useCosmicLive() {
         );
       }
     },
-    [addLog, clearAudioQueue, syncViewForBucket],
+    [addLog, appFlavor, clearAudioQueue, isAdminApp, syncViewForBucket],
   );
 
   const setActiveChannel = useCallback(
@@ -4702,7 +4812,9 @@ export function useCosmicLive() {
     setActiveConversationId(null);
     transcriptsRef.current = [];
     setTranscripts([]);
-  }, [disconnect, flushQuotaToCloud]);
+    syncDeveloperRespectState(false, false);
+    setDevVerifyError(null);
+  }, [disconnect, flushQuotaToCloud, syncDeveloperRespectState]);
 
   const deleteAccountAndData = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
     disconnect();
@@ -4843,6 +4955,74 @@ export function useCosmicLive() {
     await sendOwnerVerificationEmail();
   }, []);
 
+  const verifyAdminDevCode = useCallback(
+    async (rawCode: string): Promise<boolean> => {
+      if (!isAdminApp || !isOwnerRef.current) return false;
+      const trimmed = rawCode.trim();
+      if (!trimmed) {
+        setDevVerifyError('Enter the 6-digit Developer Verification Code.');
+        return false;
+      }
+      setDevVerifyBusy(true);
+      setDevVerifyError(null);
+      try {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'verify_dev_code', code: trimmed }));
+        }
+        const idToken = await getCurrentUserIdToken();
+        const base = resolveHttpBaseUrl(backendUrlRef.current);
+        const res = await fetchWithTimeout(
+          `${base}/api/admin/verify-dev-code`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+            },
+            body: JSON.stringify({ appFlavor, code: trimmed }),
+          },
+          10000,
+        );
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          verified?: boolean;
+          error?: string;
+        };
+        if (res.ok && json.ok && json.verified) {
+          syncDeveloperRespectState(true, false);
+          return true;
+        }
+        setDevVerifyError(json.error || 'Invalid developer verification code.');
+        return false;
+      } catch (err) {
+        setDevVerifyError(
+          err instanceof Error ? err.message : 'Unable to verify developer code right now.',
+        );
+        return false;
+      } finally {
+        setDevVerifyBusy(false);
+      }
+    },
+    [appFlavor, isAdminApp, syncDeveloperRespectState],
+  );
+
+  const resetDeveloperRespectMode = useCallback(() => {
+    syncDeveloperRespectState(false, false);
+    setDevVerifyError(null);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && isAdminApp) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'set_mode',
+          badmashMode: modeRef.current === 'badmash',
+          appFlavor,
+          developerRespectMode: false,
+          awaitingDevVerification: false,
+          features: featuresRef.current,
+        }),
+      );
+    }
+  }, [appFlavor, isAdminApp, syncDeveloperRespectState]);
+
   const activeAdInterval = getAdIntervalForMode(mode);
 
   return {
@@ -4894,6 +5074,12 @@ export function useCosmicLive() {
     isPremium,
     isOwner,
     isAdFreeUnlimited,
+    developerRespectMode,
+    awaitingDevVerification,
+    devVerifyBusy,
+    devVerifyError,
+    verifyAdminDevCode,
+    resetDeveloperRespectMode,
     isBanned,
     bannedReason,
     adminUsers,

@@ -50,13 +50,26 @@ describe('cosmicPrompts Badmash & Normal mode configuration', () => {
     assert.match(constrainedPrompt, /Rap Battle Mode/i);
   });
 
-  it('supports rolling anti-repetition context without any developer verification passcode gate', () => {
+  it('supports rolling anti-repetition context without any developer verification passcode gate by default', () => {
     const prompt = buildCosmicSystemInstruction('badmash', {
       recentResponses: ['First crisp opener', 'Second smart comeback'],
     });
     assert.doesNotMatch(prompt, /DEVELOPER_VERIFIED|RESPECT MODE/i);
+    assert.doesNotMatch(prompt, /1147/);
     assert.match(prompt, /First crisp opener/);
     assert.match(prompt, /Second smart comeback/);
+
+    const adminChallengePrompt = buildCosmicSystemInstruction('badmash', {
+      adminDeveloperContext: 'capable',
+    });
+    assert.match(adminChallengePrompt, /ADMIN DEVELOPER VERIFICATION CHALLENGE/i);
+    assert.doesNotMatch(adminChallengePrompt, /1147/);
+
+    const adminRespectPrompt = buildCosmicSystemInstruction('badmash', {
+      adminDeveloperContext: 'verified',
+    });
+    assert.match(adminRespectPrompt, /DEVELOPER RESPECT MODE IS ON/i);
+    assert.doesNotMatch(adminRespectPrompt, /1147/);
   });
 
   it('enforces authentic Mumbaiya Don style, full Tapori freedom with 100% logic, shaanapati ban, and aukat replacement', () => {

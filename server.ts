@@ -11,6 +11,7 @@ import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import {
   GoogleGenAI,
   Modality,
+  ThinkingLevel,
   Type,
   type Content,
   type FunctionResponse,
@@ -117,12 +118,18 @@ interface ClientControlMessage {
     | 'connect'
     | 'set_mode'
     | 'update_features'
+    | 'verify_dev_code'
     | 'audio'
     | 'text'
     | 'tool_response'
     | 'ping'
     | 'disconnect';
   badmashMode?: boolean;
+  appFlavor?: string;
+  idToken?: string;
+  developerRespectMode?: boolean;
+  awaitingDevVerification?: boolean;
+  code?: string;
   resumeHandle?: string | null;
   features?: Partial<CosmicFeaturesConfig>;
   conversationMemory?: ConversationMemoryItem[];
@@ -135,6 +142,103 @@ interface ClientControlMessage {
     response: Record<string, unknown>;
   }>;
   ts?: number;
+}
+
+const ADMIN_DEV_VERIFICATION_CODE =
+  cleanEnvSecret(process.env.ADMIN_DEV_VERIFICATION_CODE) || '114714';
+
+const SPOKEN_DIGIT_WORDS: Record<string, string> = {
+  '0': '0',
+  zero: '0',
+  shunya: '0',
+  sunya: '0',
+  o: '0',
+  '1': '1',
+  one: '1',
+  ek: '1',
+  ik: '1',
+  '2': '2',
+  two: '2',
+  do: '2',
+  '3': '3',
+  three: '3',
+  teen: '3',
+  tin: '3',
+  '4': '4',
+  four: '4',
+  chaar: '4',
+  char: '4',
+  '5': '5',
+  five: '5',
+  paanch: '5',
+  panch: '5',
+  '6': '6',
+  six: '6',
+  chhe: '6',
+  chhah: '6',
+  che: '6',
+  '7': '7',
+  seven: '7',
+  saat: '7',
+  sat: '7',
+  saath: '7',
+  '8': '8',
+  eight: '8',
+  aath: '8',
+  aat: '8',
+  '9': '9',
+  nine: '9',
+  nau: '9',
+  no: '9',
+};
+
+function isDeveloperClaimMessage(text: string): boolean {
+  const cleaned = text.trim().toLowerCase();
+  if (!cleaned) return false;
+  return (
+    /(?:\b(?:main|mai|mein|me|hum|i|im|i'm|am|tera|tumhara|your|apka|aapka)\b[\s\S]{0,45}\b(?:developer|devloper|creator|founder|maker|owner|architect|programmer|coder)\b|\b(?:maine|humne|i)\b[\s\S]{0,35}\b(?:banaya|banai|create|created|built|made|developed)\b|\bdeveloper\s+(?:hoon|hu|hun|hai|main|mai)\b)/i.test(
+      cleaned,
+    )
+  );
+}
+
+function extractDevVerificationCodeMatch(
+  text: string,
+  expectedCode: string = ADMIN_DEV_VERIFICATION_CODE,
+): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || !expectedCode) return false;
+  const compactDigits = trimmed.replace(/(\d)[\s-]+(?=\d)/g, '$1');
+  if (new RegExp(`(?:^|\\D)${expectedCode}(?:\\D|$)`).test(compactDigits)) {
+    return true;
+  }
+  // Handle voice-spoken digits like "ek ek chaar saat ek chaar" or "double one four seven one four"
+  const tokens = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  let digitStream = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === 'double' && i + 1 < tokens.length && SPOKEN_DIGIT_WORDS[tokens[i + 1]]) {
+      digitStream += SPOKEN_DIGIT_WORDS[tokens[i + 1]] + SPOKEN_DIGIT_WORDS[tokens[i + 1]];
+      i += 1;
+      continue;
+    }
+    if (tok === 'triple' && i + 1 < tokens.length && SPOKEN_DIGIT_WORDS[tokens[i + 1]]) {
+      const d = SPOKEN_DIGIT_WORDS[tokens[i + 1]];
+      digitStream += d + d + d;
+      i += 1;
+      continue;
+    }
+    if (/^\d+$/.test(tok)) {
+      digitStream += tok;
+    } else if (SPOKEN_DIGIT_WORDS[tok]) {
+      digitStream += SPOKEN_DIGIT_WORDS[tok];
+    }
+  }
+  return digitStream.includes(expectedCode);
 }
 
 function createGenAIClient(): GoogleGenAI {
@@ -869,11 +973,38 @@ async function startServer() {
     });
   });
 
-  app.options(['/api/chat', '/api/tts', '/api/safety/report'], (_req, res) => {
+  app.options(['/api/chat', '/api/tts', '/api/safety/report', '/api/admin/verify-dev-code'], (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cosmic-Entitlement');
     res.status(204).end();
+  });
+
+  app.post('/api/admin/verify-dev-code', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await resolveRequestIdentity(req);
+    const appFlavor = typeof req.body?.appFlavor === 'string' ? req.body.appFlavor.trim().toLowerCase() : '';
+    const isAdminOwner = appFlavor === 'admin' && isOwnerAdminEmail(identity.email);
+    if (!isAdminOwner) {
+      res.status(403).json({
+        ok: false,
+        verified: false,
+        error: 'Developer verification is restricted to COSMIC Admin owner.',
+      });
+      return;
+    }
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const matched = extractDevVerificationCodeMatch(code);
+    if (!matched) {
+      res.status(403).json({
+        ok: false,
+        verified: false,
+        error: 'Invalid developer verification code.',
+      });
+      return;
+    }
+    res.json({ ok: true, verified: true });
   });
 
   app.post('/api/chat', async (req, res) => {
@@ -904,6 +1035,36 @@ async function startServer() {
 
     const cleanedMessage = rawMessage.slice(0, 2000);
     const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
+    const appFlavor =
+      typeof req.body?.appFlavor === 'string' ? req.body.appFlavor.trim().toLowerCase() : 'user';
+    const isAdminConsoleOwner = appFlavor === 'admin' && isOwnerAdminEmail(identity.email);
+    const clientRespect = Boolean(req.body?.developerRespectMode && isAdminConsoleOwner);
+    const clientAwaitingCode = Boolean(req.body?.awaitingDevVerification && isAdminConsoleOwner);
+    const codeMatched =
+      isAdminConsoleOwner &&
+      mode === 'badmash' &&
+      !clientRespect &&
+      extractDevVerificationCodeMatch(cleanedMessage);
+    const devClaimed =
+      isAdminConsoleOwner &&
+      mode === 'badmash' &&
+      !clientRespect &&
+      !codeMatched &&
+      isDeveloperClaimMessage(cleanedMessage);
+    const nextRespectMode = clientRespect || codeMatched;
+    const nextAwaitingCode = !nextRespectMode && (devClaimed || clientAwaitingCode);
+    const adminDeveloperContext: CosmicPromptOptions['adminDeveloperContext'] =
+      isAdminConsoleOwner && mode === 'badmash'
+        ? nextRespectMode
+          ? 'verified'
+          : nextAwaitingCode
+            ? 'awaiting_code'
+            : 'capable'
+        : undefined;
+    const modelPromptText = codeMatched
+      ? `${cleanedMessage}\n\n[ADMIN SYSTEM: The verified owner just submitted the correct Developer Verification Code. Confirm respectfully that Developer Verification Code is verified and Respect Mode is NOW ON, addressing them as Sir/Boss.]`
+      : cleanedMessage;
+
     const features = resolveCosmicFeatures(req.body?.features as Partial<CosmicFeaturesConfig> | undefined);
     const conversationMemory = sanitizeConversationMemoryPayload(req.body?.conversationMemory);
     const recentResponses = Array.isArray(req.body?.recentResponses)
@@ -928,9 +1089,10 @@ async function startServer() {
       conversationMemory,
       recentResponses,
       channel: 'text',
+      adminDeveloperContext,
     });
 
-    const textModelCandidates = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const textModelCandidates = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 
     const formatReadableChatError = (rawErr: unknown): string => {
       const rawMsg = rawErr instanceof Error ? rawErr.message : String(rawErr);
@@ -946,7 +1108,7 @@ async function startServer() {
     const isTransientUpstreamError = (err: unknown): boolean => {
       const raw = err instanceof Error ? err.message : String(err);
       const readable = formatReadableChatError(err);
-      return /503|429|404|unavailable|high demand|overloaded|not found|resource_exhausted|quota|rate.?limit|etimedout|econnreset|timeout/i.test(
+      return /503|429|404|unavailable|high demand|overloaded|not found|resource_exhausted|quota|rate.?limit|etimedout|econnreset|timeout|aborted/i.test(
         `${raw} ${readable}`,
       );
     };
@@ -957,6 +1119,8 @@ async function startServer() {
     ) => {
       let lastAttemptErr: unknown = null;
       for (let attempt = 0; attempt < 2; attempt++) {
+        const reqAbort = new AbortController();
+        const reqTimer = setTimeout(() => reqAbort.abort(), 14000);
         try {
           return await ai.models.generateContent({
             model: modelName,
@@ -964,6 +1128,10 @@ async function startServer() {
             config: {
               systemInstruction,
               tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
+              abortSignal: reqAbort.signal,
+              ...(modelName === 'gemini-4-hydrogen'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }),
             },
           });
         } catch (attemptErr) {
@@ -971,11 +1139,13 @@ async function startServer() {
           if (!isTransientUpstreamError(attemptErr) || attempt === 1) {
             throw attemptErr;
           }
-          const delayMs = 600 * (attempt + 1) + Math.floor(Math.random() * 250);
+          const delayMs = 350 * (attempt + 1);
           console.warn(
             `[Cosmic Chat] Transient error on ${modelName} (attempt ${attempt + 1}), retrying in ${delayMs}ms...`,
           );
           await new Promise((resolve) => setTimeout(resolve, delayMs));
+        } finally {
+          clearTimeout(reqTimer);
         }
       }
       throw lastAttemptErr;
@@ -987,7 +1157,7 @@ async function startServer() {
 
       for (const modelName of textModelCandidates) {
         try {
-          const contents: Content[] = [{ role: 'user', parts: [{ text: cleanedMessage }] }];
+          const contents: Content[] = [{ role: 'user', parts: [{ text: modelPromptText }] }];
           const clientToolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
           let latestLiveKnowledge: Awaited<ReturnType<typeof searchLiveKnowledge>> | null = null;
           let finalReply = '';
@@ -1102,6 +1272,12 @@ async function startServer() {
               timestamp: Date.now(),
               liveKnowledge: latestLiveKnowledge,
               clientToolCalls,
+              ...(isAdminConsoleOwner
+                ? {
+                    developerRespectMode: nextRespectMode,
+                    awaitingDevVerification: nextAwaitingCode,
+                  }
+                : {}),
             });
             return;
           }
@@ -1189,6 +1365,36 @@ async function startServer() {
 
     const cleanedMessage = rawMessage.slice(0, 2000);
     const mode: CosmicMode = req.body?.mode === 'badmash' ? 'badmash' : 'normal';
+    const appFlavor =
+      typeof req.body?.appFlavor === 'string' ? req.body.appFlavor.trim().toLowerCase() : 'user';
+    const isAdminConsoleOwner = appFlavor === 'admin' && isOwnerAdminEmail(identity.email);
+    const clientRespect = Boolean(req.body?.developerRespectMode && isAdminConsoleOwner);
+    const clientAwaitingCode = Boolean(req.body?.awaitingDevVerification && isAdminConsoleOwner);
+    const codeMatched =
+      isAdminConsoleOwner &&
+      mode === 'badmash' &&
+      !clientRespect &&
+      extractDevVerificationCodeMatch(cleanedMessage);
+    const devClaimed =
+      isAdminConsoleOwner &&
+      mode === 'badmash' &&
+      !clientRespect &&
+      !codeMatched &&
+      isDeveloperClaimMessage(cleanedMessage);
+    const nextRespectMode = clientRespect || codeMatched;
+    const nextAwaitingCode = !nextRespectMode && (devClaimed || clientAwaitingCode);
+    const adminDeveloperContext: CosmicPromptOptions['adminDeveloperContext'] =
+      isAdminConsoleOwner && mode === 'badmash'
+        ? nextRespectMode
+          ? 'verified'
+          : nextAwaitingCode
+            ? 'awaiting_code'
+            : 'capable'
+        : undefined;
+    const modelPromptText = codeMatched
+      ? `${cleanedMessage}\n\n[ADMIN SYSTEM: The verified owner just submitted the correct Developer Verification Code. Confirm respectfully that Developer Verification Code is verified and Respect Mode is NOW ON, addressing them as Sir/Boss.]`
+      : cleanedMessage;
+
     const features = resolveCosmicFeatures(req.body?.features as Partial<CosmicFeaturesConfig> | undefined);
     const conversationMemory = sanitizeConversationMemoryPayload(req.body?.conversationMemory);
     const recentResponses = Array.isArray(req.body?.recentResponses)
@@ -1214,6 +1420,7 @@ async function startServer() {
       conversationMemory,
       recentResponses,
       channel: 'text',
+      adminDeveloperContext,
     });
 
     const intent = detectRealTimeIntent(cleanedMessage);
@@ -1239,7 +1446,7 @@ async function startServer() {
           role: 'user',
           parts: [
             {
-              text: `${cleanedMessage}\n\n[VERIFIED LIVE DATA (${preloadedLiveKnowledge.lastUpdatedLabel || preloadedLiveKnowledge.fetchedAt}) — Answer strictly from these verified real-time facts and mention source links & last updated time. Never invent numbers:]\n${preloadedLiveKnowledge.summary}`,
+              text: `${modelPromptText}\n\n[VERIFIED LIVE DATA (${preloadedLiveKnowledge.lastUpdatedLabel || preloadedLiveKnowledge.fetchedAt}) — Answer strictly from these verified real-time facts and mention source links & last updated time. Never invent numbers:]\n${preloadedLiveKnowledge.summary}`,
             },
           ],
         });
@@ -1248,7 +1455,7 @@ async function startServer() {
           role: 'user',
           parts: [
             {
-              text: `${cleanedMessage}\n\n[LIVE DATA STATUS: Real-time search failed or returned unverified data (${preloadedLiveKnowledge.error || 'unavailable'}). Inform the user honestly that live data could not be verified right now — DO NOT invent live scores, weather, or prices.]`,
+              text: `${modelPromptText}\n\n[LIVE DATA STATUS: Real-time search failed or returned unverified data (${preloadedLiveKnowledge.error || 'unavailable'}). Inform the user honestly that live data could not be verified right now — DO NOT invent live scores, weather, or prices.]`,
             },
           ],
         });
@@ -1262,10 +1469,10 @@ async function startServer() {
         message: 'Cosmic is preparing response...',
         timestamp: new Date().toISOString(),
       });
-      contents.push({ role: 'user', parts: [{ text: cleanedMessage }] });
+      contents.push({ role: 'user', parts: [{ text: modelPromptText }] });
     }
 
-    const streamModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const streamModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
     let streamedText = '';
     const clientToolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
     let usedModel = streamModels[0];
@@ -1273,6 +1480,8 @@ async function startServer() {
     try {
       for (const modelName of streamModels) {
         for (let streamAttempt = 0; streamAttempt < 2; streamAttempt++) {
+          const streamAbort = new AbortController();
+          const streamWatchdog = setTimeout(() => streamAbort.abort(), 16000);
           try {
             usedModel = modelName;
             const stream = await ai.models.generateContentStream({
@@ -1281,6 +1490,10 @@ async function startServer() {
               config: {
                 systemInstruction,
                 tools: [{ functionDeclarations: COSMIC_TOOL_DECLARATIONS }],
+                abortSignal: streamAbort.signal,
+                ...(modelName === 'gemini-4-hydrogen'
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }),
               },
             });
 
@@ -1330,12 +1543,14 @@ async function startServer() {
             if (streamedText.trim().length > 0) break;
             if (
               streamAttempt === 0 &&
-              /503|429|unavailable|overloaded|timeout|econnreset/i.test(errStr)
+              /503|429|unavailable|overloaded|timeout|econnreset|aborted/i.test(errStr)
             ) {
-              await new Promise((resolve) => setTimeout(resolve, 650));
+              await new Promise((resolve) => setTimeout(resolve, 350));
               continue;
             }
             break;
+          } finally {
+            clearTimeout(streamWatchdog);
           }
         }
         if (streamedText.trim().length > 0 || clientToolCalls.length > 0) {
@@ -1370,6 +1585,12 @@ async function startServer() {
           timestamp: Date.now(),
           liveKnowledge: preloadedLiveKnowledge,
           clientToolCalls,
+          ...(isAdminConsoleOwner
+            ? {
+                developerRespectMode: nextRespectMode,
+                awaitingDevVerification: nextAwaitingCode,
+              }
+            : {}),
         });
       }
     } catch (err) {
@@ -1572,7 +1793,7 @@ Safety rules:
 
     const promptText = `User command: "${command}"\nCurrent foreground app: ${currentPackage || 'unknown'}\nScreen summary: ${screenSummary || 'unavailable'}`;
 
-    const planModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const planModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
     let lastErr = 'Unable to plan automation task.';
     for (const modelName of planModels) {
       try {
@@ -1706,7 +1927,7 @@ Safety rules:
       text: `Foreground app package: ${currentPackage || 'unknown'}\nUser request: ${question}\nAccessibility UI Tree:\n${uiTreeSummary || '(none)'}`,
     });
 
-    const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const models = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
     let lastErr = 'Screen analysis failed.';
     for (const modelName of models) {
       try {
@@ -1949,6 +2170,10 @@ Safety rules:
     let currentInputTranscriptBuffer = '';
     let currentOutputTranscriptBuffer = '';
     let spanishSteerSentThisTurn = false;
+    let isAdminOwnerWs = false;
+    let devRespectVerifiedWs = false;
+    let awaitingDevCodeWs = false;
+    let devClaimNotifiedThisTurn = false;
     let isEstablishing = false;
     let clientClosed = false;
     let connectNonce = 0;
@@ -2064,6 +2289,14 @@ Safety rules:
             recentResponses: recentAssistantOpeners,
             conversationMemory: activeConversationMemory,
             features: activeFeatures,
+            adminDeveloperContext:
+              isAdminOwnerWs && targetMode === 'badmash'
+                ? devRespectVerifiedWs
+                  ? 'verified'
+                  : awaitingDevCodeWs
+                    ? 'awaiting_code'
+                    : 'capable'
+                : undefined,
           },
           handleToUse,
           (message: LiveServerMessage) => {
@@ -2136,6 +2369,7 @@ Safety rules:
               currentInputTranscriptBuffer = '';
               currentOutputTranscriptBuffer = '';
               spanishSteerSentThisTurn = false;
+              devClaimNotifiedThisTurn = false;
               sendJson(clientWs, { type: 'turn_complete' });
             }
 
@@ -2143,6 +2377,35 @@ Safety rules:
               const incomingChunk = serverContent.inputTranscription.text;
               currentInputTranscriptBuffer =
                 `${currentInputTranscriptBuffer} ${incomingChunk}`.trim();
+              if (isAdminOwnerWs && activeMode === 'badmash' && !devRespectVerifiedWs) {
+                if (extractDevVerificationCodeMatch(currentInputTranscriptBuffer)) {
+                  devRespectVerifiedWs = true;
+                  awaitingDevCodeWs = false;
+                  sendJson(clientWs, {
+                    type: 'dev_respect_status',
+                    developerRespectMode: true,
+                    awaitingDevVerification: false,
+                  });
+                  try {
+                    activeSession?.sendRealtimeInput({
+                      text: '[ADMIN SYSTEM: Developer Verification Code CONFIRMED! Developer Respect Mode is NOW ON. Immediately honour your verified Developer/Creator respectfully as Sir/Boss and drop all roasting toward them!]',
+                    });
+                  } catch {
+                    // ignore
+                  }
+                } else if (
+                  !devClaimNotifiedThisTurn &&
+                  isDeveloperClaimMessage(currentInputTranscriptBuffer)
+                ) {
+                  devClaimNotifiedThisTurn = true;
+                  awaitingDevCodeWs = true;
+                  sendJson(clientWs, {
+                    type: 'dev_respect_status',
+                    developerRespectMode: false,
+                    awaitingDevVerification: true,
+                  });
+                }
+              }
               sendJson(clientWs, {
                 type: 'input_transcript',
                 text: incomingChunk,
@@ -2384,18 +2647,67 @@ Safety rules:
           typeof msg.resumeHandle === 'string' && msg.resumeHandle.trim().length > 0
             ? msg.resumeHandle.trim()
             : null;
-        void establishLiveSession(mode, {
-          isModeSwitch: false,
-          resumeHandleOverride: handleOverride,
-        });
+        void (async () => {
+          if (msg.appFlavor === 'admin' && msg.idToken && firebaseAdminEnabled) {
+            try {
+              const decoded = await getAdminAuth().verifyIdToken(msg.idToken);
+              isAdminOwnerWs = Boolean(decoded?.email && isOwnerAdminEmail(decoded.email));
+            } catch {
+              isAdminOwnerWs = false;
+            }
+          } else {
+            isAdminOwnerWs = false;
+          }
+          devRespectVerifiedWs = Boolean(isAdminOwnerWs && msg.developerRespectMode);
+          awaitingDevCodeWs = Boolean(isAdminOwnerWs && !devRespectVerifiedWs && msg.awaitingDevVerification);
+          await establishLiveSession(mode, {
+            isModeSwitch: false,
+            resumeHandleOverride: handleOverride,
+          });
+        })();
         return;
       }
 
       if (msg.type === 'set_mode') {
         const nextMode: CosmicMode = msg.badmashMode ? 'badmash' : 'normal';
+        if (typeof msg.developerRespectMode === 'boolean' && isAdminOwnerWs) {
+          devRespectVerifiedWs = msg.developerRespectMode;
+        }
+        if (typeof msg.awaitingDevVerification === 'boolean' && isAdminOwnerWs) {
+          awaitingDevCodeWs = !devRespectVerifiedWs && msg.awaitingDevVerification;
+        }
         if (nextMode !== activeMode || !activeSession) {
           latestResumeHandle = null;
           void establishLiveSession(nextMode, { isModeSwitch: true });
+        }
+        return;
+      }
+
+      if (msg.type === 'verify_dev_code') {
+        if (isAdminOwnerWs && extractDevVerificationCodeMatch(String(msg.code || ''))) {
+          devRespectVerifiedWs = true;
+          awaitingDevCodeWs = false;
+          sendJson(clientWs, {
+            type: 'dev_respect_status',
+            developerRespectMode: true,
+            awaitingDevVerification: false,
+          });
+          if (activeSession && !isEstablishing && activeMode === 'badmash') {
+            try {
+              activeSession.sendRealtimeInput({
+                text: '[ADMIN SYSTEM: Developer Verification Code CONFIRMED! Developer Respect Mode is NOW ON. Greet your verified Creator/Sir respectfully and stop all roasting toward them!]',
+              });
+            } catch {
+              // ignore
+            }
+          }
+        } else {
+          sendJson(clientWs, {
+            type: 'dev_respect_status',
+            developerRespectMode: devRespectVerifiedWs,
+            awaitingDevVerification: awaitingDevCodeWs,
+            error: 'Invalid developer verification code.',
+          });
         }
         return;
       }

@@ -56,31 +56,6 @@ import { VoiceChamber } from './VoiceChamber.tsx';
 type AdminMainTab = 'report' | 'ai';
 type AdminFilterTab = 'all' | 'hackers' | 'active' | 'premium' | 'banned';
 
-const ADMIN_DEV_VERIFICATION_CODE = '114714';
-const ADMIN_DEV_VERIFIED_STORAGE_KEY = 'cosmic_admin_dev_code_verified_v1';
-
-function loadAdminDevVerified(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.sessionStorage.getItem(ADMIN_DEV_VERIFIED_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-function saveAdminDevVerified(verified: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (verified) {
-      window.sessionStorage.setItem(ADMIN_DEV_VERIFIED_STORAGE_KEY, 'true');
-    } else {
-      window.sessionStorage.removeItem(ADMIN_DEV_VERIFIED_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
 interface SpeechRecognitionAlternativeLike {
   transcript?: string;
 }
@@ -159,6 +134,8 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
     voiceOutputEnabled,
     liveVoiceOutputEnabled,
     isChatResponding,
+    streamingReply,
+    liveSearchStatus,
     features,
     pendingWhatsAppDraft,
     errorMessage,
@@ -172,6 +149,12 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
     userProfile,
     authLoading,
     isOwner,
+    developerRespectMode,
+    awaitingDevVerification,
+    devVerifyBusy,
+    devVerifyError,
+    verifyAdminDevCode,
+    resetDeveloperRespectMode,
     adminUsers,
     adminStats,
     adminLoading,
@@ -229,11 +212,8 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
   );
   const [verificationSending, setVerificationSending] = useState(false);
 
-  // Developer Verification Code state (Admin App only)
-  const [devVerified, setDevVerified] = useState<boolean>(() => loadAdminDevVerified());
-  const [devCodeInput, setDevCodeInput] = useState('');
-  const [showDevCode, setShowDevCode] = useState(false);
-  const [devCodeError, setDevCodeError] = useState<string | null>(null);
+  // Inline Developer Verification input (only shown in Badmash mode when triggered)
+  const [quickDevCode, setQuickDevCode] = useState('');
 
   // Admin Login local state
   const [emailInput, setEmailInput] = useState('rakeshben35@gmail.com');
@@ -338,100 +318,6 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
         <p className="font-mono text-xs tracking-wider text-emerald-300 uppercase">
           Initializing COSMIC Admin...
         </p>
-      </div>
-    );
-  }
-
-  // 1.5 Developer Verification Code Gate (Strictly Admin App Only)
-  if (!devVerified) {
-    const handleVerifyDevCode = (e: React.FormEvent) => {
-      e.preventDefault();
-      if (devCodeInput.trim() === ADMIN_DEV_VERIFICATION_CODE) {
-        saveAdminDevVerified(true);
-        setDevVerified(true);
-        setDevCodeInput('');
-        setDevCodeError(null);
-      } else {
-        setDevCodeError('Invalid developer verification code. Please enter the 6-digit Admin code.');
-      }
-    };
-
-    return (
-      <div
-        data-testid="admin-dev-code-gate"
-        className="flex h-[100dvh] w-screen items-center justify-center overflow-y-auto bg-[#050811] px-4 py-6 text-slate-100"
-      >
-        <div className="w-full max-w-md rounded-2xl border border-emerald-400/30 bg-[#0a1020] p-6 shadow-2xl">
-          <div className="mb-5 flex items-center gap-3.5">
-            <CosmicEmblemImage
-              alt="COSMIC Admin"
-              className="h-14 w-14 rounded-full border border-emerald-400/45 object-cover shadow-[0_0_24px_rgba(16,185,129,0.3)]"
-            />
-            <div>
-              <div className="inline-flex items-center gap-1.5 rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 uppercase">
-                <KeyRound className="h-3 w-3" />
-                Admin Security
-              </div>
-              <h1 className="font-display mt-1 text-lg font-bold tracking-wider text-white uppercase">
-                Developer Verification
-              </h1>
-              <p className="text-[11px] text-slate-400">
-                Enter your 6-digit Developer Verification Code to open COSMIC Admin
-              </p>
-            </div>
-          </div>
-
-          {devCodeError && (
-            <div
-              role="alert"
-              className="mb-3 rounded-xl border border-red-500/45 bg-red-500/15 px-3 py-2 text-xs text-red-200"
-            >
-              {devCodeError}
-            </div>
-          )}
-
-          <form onSubmit={handleVerifyDevCode} className="space-y-3">
-            <div className="relative">
-              <input
-                type={showDevCode ? 'text' : 'password'}
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={devCodeInput}
-                onChange={(e) => {
-                  setDevCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6));
-                  if (devCodeError) setDevCodeError(null);
-                }}
-                placeholder="Enter 6-digit Developer Code"
-                aria-label="Developer Verification Code"
-                data-testid="admin-dev-code-input"
-                className="min-h-[46px] w-full rounded-xl border border-white/15 bg-black/45 pr-10 pl-3.5 text-center font-mono text-base font-bold tracking-[0.35em] text-white placeholder:tracking-normal placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-slate-500 focus:border-emerald-400/60 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setShowDevCode((p) => !p)}
-                aria-label={showDevCode ? 'Hide verification code' : 'Show verification code'}
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
-              >
-                {showDevCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-
-            <button
-              type="submit"
-              disabled={devCodeInput.length < 6}
-              data-testid="admin-dev-code-submit"
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 disabled:opacity-50"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              <span>Verify Developer Code</span>
-            </button>
-          </form>
-
-          <p className="mt-4 border-t border-white/10 pt-3 text-center font-mono text-[10px] text-slate-400">
-            Admin App Protected · User App requires no developer code
-          </p>
-        </div>
       </div>
     );
   }
@@ -882,8 +768,6 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
             <button
               type="button"
               onClick={() => {
-                saveAdminDevVerified(false);
-                setDevVerified(false);
                 void signOutAccount();
               }}
               aria-label="Sign Out"
@@ -1276,45 +1160,104 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
           </div>
 
           {surfaceView === 'voice' ? (
-            <VoiceChamber
-              mode={mode}
-              cosmicState={cosmicState}
-              moodProfile={moodProfile}
-              isMicMuted={isMicMuted}
-              voiceOutputEnabled={liveVoiceOutputEnabled}
-              isPremium={true}
-              voiceQuotaLabel="OWNER"
-              pendingPowerOnUnlock={false}
-              isLive={isLive}
-              diagnostics={diagnostics}
-              latencyStatus={latencyStatus}
-              audioLevelRef={audioLevelRef}
-              resetViewSignal={resetViewSignal}
-              latestCosmicTranscript={latestCosmicTranscript}
-              adSnackbarMessage={null}
-              powerOnAdNotice={null}
-              errorMessage={errorMessage}
-              micNotice={micNotice}
-              pendingWhatsAppDraft={pendingWhatsAppDraft}
-              liveKnowledge={liveKnowledge}
-              onBackToChat={handleBackToChat}
-              onHiddenBrandTap={() => {}}
-              onOpenHistory={() => setHistoryModalOpen(true)}
-              onOpenSubscription={() => setFeaturesDrawerOpen(true)}
-              onResetCamera={() => setResetViewSignal((n) => n + 1)}
-              onTogglePower={() => void togglePower()}
-              onToggleMicMute={() => void toggleMicMute()}
-              onToggleVoiceOutput={toggleLiveVoiceOutput}
-              onToggleBadmashMode={toggleBadmashMode}
-              onRetryMicrophone={() => void retryMicrophone()}
-              onConfirmWhatsAppDraft={() => void confirmWhatsAppDraft()}
-              onDismissWhatsAppDraft={dismissWhatsAppDraft}
-              onClearLiveKnowledge={clearLiveKnowledge}
-              onClearAdSnackbar={() => {}}
-              onClearPowerOnAdNotice={() => {}}
-              onClearError={clearError}
-              onClearMicNotice={clearMicNotice}
-            />
+            <div className="relative h-full w-full">
+              <VoiceChamber
+                mode={mode}
+                cosmicState={cosmicState}
+                moodProfile={moodProfile}
+                isMicMuted={isMicMuted}
+                voiceOutputEnabled={liveVoiceOutputEnabled}
+                isPremium={true}
+                voiceQuotaLabel="OWNER"
+                pendingPowerOnUnlock={false}
+                isLive={isLive}
+                diagnostics={diagnostics}
+                latencyStatus={latencyStatus}
+                audioLevelRef={audioLevelRef}
+                resetViewSignal={resetViewSignal}
+                latestCosmicTranscript={latestCosmicTranscript}
+                adSnackbarMessage={null}
+                powerOnAdNotice={null}
+                errorMessage={errorMessage}
+                micNotice={micNotice}
+                pendingWhatsAppDraft={pendingWhatsAppDraft}
+                liveKnowledge={liveKnowledge}
+                onBackToChat={handleBackToChat}
+                onHiddenBrandTap={() => {}}
+                onOpenHistory={() => setHistoryModalOpen(true)}
+                onOpenSubscription={() => setFeaturesDrawerOpen(true)}
+                onResetCamera={() => setResetViewSignal((n) => n + 1)}
+                onTogglePower={() => void togglePower()}
+                onToggleMicMute={() => void toggleMicMute()}
+                onToggleVoiceOutput={toggleLiveVoiceOutput}
+                onToggleBadmashMode={toggleBadmashMode}
+                onRetryMicrophone={() => void retryMicrophone()}
+                onConfirmWhatsAppDraft={() => void confirmWhatsAppDraft()}
+                onDismissWhatsAppDraft={dismissWhatsAppDraft}
+                onClearLiveKnowledge={clearLiveKnowledge}
+                onClearAdSnackbar={() => {}}
+                onClearPowerOnAdNotice={() => {}}
+                onClearError={clearError}
+                onClearMicNotice={clearMicNotice}
+              />
+              {isBadmash && (developerRespectMode || awaitingDevVerification) && (
+                <div className="pointer-events-auto absolute right-4 bottom-24 left-4 z-40 mx-auto max-w-md">
+                  {developerRespectMode ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/45 bg-[#1a1307]/95 px-3 py-2 text-xs text-amber-100 shadow-xl">
+                      <span className="flex items-center gap-1.5 font-semibold">
+                        <Crown className="h-3.5 w-3.5 text-amber-300" />
+                        Developer Respect Mode ON
+                      </span>
+                      <button
+                        type="button"
+                        onClick={resetDeveloperRespectMode}
+                        className="rounded-md border border-amber-400/35 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/20"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const code = quickDevCode.trim();
+                        if (!code) return;
+                        void verifyAdminDevCode(code).then((ok) => {
+                          if (ok) setQuickDevCode('');
+                        });
+                      }}
+                      className="flex flex-col gap-2 rounded-xl border border-amber-400/45 bg-[#140e07]/95 p-3 text-xs shadow-2xl"
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+                        <KeyRound className="h-3.5 w-3.5 text-amber-300" />
+                        <span>Badmash asked for Developer Code (speak or enter):</span>
+                      </div>
+                      {devVerifyError && (
+                        <p className="text-[11px] text-red-300">{devVerifyError}</p>
+                      )}
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={quickDevCode}
+                          onChange={(e) => setQuickDevCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-digit code"
+                          className="min-h-[38px] flex-1 rounded-lg border border-white/15 bg-black/50 px-3 font-mono text-sm tracking-widest text-white focus:border-amber-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={devVerifyBusy || quickDevCode.length < 6}
+                          className="min-h-[38px] rounded-lg bg-amber-400 px-3 text-xs font-bold text-slate-950 disabled:opacity-50"
+                        >
+                          {devVerifyBusy ? 'Checking...' : 'Verify'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
             <div className="relative z-10 flex h-full w-full flex-col overflow-hidden">
               {/* Both AI Sub-header: History + Normal/Badmash Switcher + New Chat + Options */}
@@ -1329,9 +1272,22 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
                     >
                       <History className="h-4 w-4" />
                     </button>
-                    <span className="hidden rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2 py-1 font-mono text-[10px] font-bold text-emerald-200 sm:inline-block">
-                      ADS FREE · UNLIMITED
-                    </span>
+                    {isBadmash && developerRespectMode ? (
+                      <button
+                        type="button"
+                        onClick={resetDeveloperRespectMode}
+                        title="Developer Respect Mode Active (tap to reset)"
+                        data-testid="admin-respect-mode-badge"
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-400/45 bg-amber-500/20 px-2 py-1 font-mono text-[10px] font-bold text-amber-200 hover:bg-amber-500/30"
+                      >
+                        <Crown className="h-3 w-3 text-amber-300" />
+                        <span>RESPECT ON</span>
+                      </button>
+                    ) : (
+                      <span className="hidden rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2 py-1 font-mono text-[10px] font-bold text-emerald-200 sm:inline-block">
+                        ADS FREE · UNLIMITED
+                      </span>
+                    )}
                   </div>
 
                   <div
@@ -1520,6 +1476,8 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
                 messages={transcripts}
                 mode={mode}
                 isResponding={isChatResponding}
+                streamingReply={streamingReply}
+                liveSearchStatus={liveSearchStatus}
                 liveKnowledge={liveKnowledge}
                 blockedMessageIds={blockedMessageIds}
                 onClearLiveKnowledge={clearLiveKnowledge}
@@ -1589,6 +1547,46 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
                         </button>
                       </div>
                     </div>
+                  )}
+
+                  {isBadmash && awaitingDevVerification && !developerRespectMode && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const code = quickDevCode.trim();
+                        if (!code || isChatResponding) return;
+                        setQuickDevCode('');
+                        void sendTextMessage(code);
+                      }}
+                      data-testid="admin-inline-dev-verify"
+                      className="flex flex-col gap-2 rounded-xl border border-amber-400/40 bg-[#171107]/95 px-3 py-2 text-xs shadow-xl sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex items-center gap-1.5 text-amber-200">
+                        <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        <span className="font-semibold">
+                          Badmash asked for Developer Verification Code (type in chat or here):
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={quickDevCode}
+                          onChange={(e) => setQuickDevCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-digit code"
+                          aria-label="Developer Verification Code"
+                          className="min-h-[34px] w-32 rounded-lg border border-white/15 bg-black/50 px-2.5 font-mono text-xs tracking-widest text-white placeholder:tracking-normal focus:border-amber-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={quickDevCode.length < 6 || isChatResponding}
+                          className="min-h-[34px] rounded-lg bg-amber-400 px-3 text-[11px] font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                        >
+                          Unlock Respect
+                        </button>
+                      </div>
+                    </form>
                   )}
 
                   <form

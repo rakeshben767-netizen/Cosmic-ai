@@ -496,7 +496,7 @@ export async function searchYouTubeLive(options: {
           ? `Summarize this YouTube video clearly in 3-4 concise bullet points based strictly on its title "${title}" by "${channelTitle}" and captions:\n${transcript}`
           : `Using urlContext or verified title "${title}" by "${channelTitle}" (${videoUrl}), give a brief factual overview without inventing transcript quotes.`;
         const aiRes = await options.ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite',
+          model: 'gemini-3.5-flash-lite',
           contents: prompt,
           config: transcript ? undefined : { tools: [{ urlContext: {} }], abortSignal: effectiveSignal },
         });
@@ -678,7 +678,7 @@ export async function searchYouTubeLive(options: {
   if (videos.length === 0 && options.ai && cleanQuery) {
     try {
       const searchRes = await options.ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         contents: `Find real, current YouTube videos for "${cleanQuery}" (mode: ${mode}). Summarize matching video titles and channels.`,
         config: {
           tools: [{ googleSearch: {} }],

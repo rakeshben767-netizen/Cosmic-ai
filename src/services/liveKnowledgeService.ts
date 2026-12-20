@@ -495,7 +495,7 @@ Never invent prices, scores, temperatures, or dates if live data could not be ve
 
   let response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>> | null = null;
   let lastErr: unknown = null;
-  for (const searchModel of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+  for (const searchModel of ['gemini-3.5-flash-lite']) {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (signal.aborted) break;
       try {
