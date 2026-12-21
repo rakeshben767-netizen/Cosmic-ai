@@ -38,6 +38,11 @@ import type {
   LiveAlertRule,
   LiveKnowledgeSearchResult,
 } from '../types/cosmic.ts';
+import {
+  formatHoursMinutes,
+  formatMinutesSeconds,
+  type BackgroundAssistantStatusView,
+} from '../utils/backgroundAssistantQuota.ts';
 
 interface AutomationCenterModalProps {
   open: boolean;
@@ -70,6 +75,10 @@ interface AutomationCenterModalProps {
   onDeleteLiveAlert?: (alertId: string) => Promise<unknown>;
   onRunLiveAlertNow?: (alertId: string) => Promise<unknown>;
   onRefresh: () => Promise<unknown>;
+  bgAssistantStatus?: BackgroundAssistantStatusView;
+  bgAssistantNotice?: string | null;
+  bgAssistantAdBusy?: boolean;
+  onWatchBgAssistantUnlockAd?: () => Promise<unknown>;
 }
 
 const DEFAULT_PROTECTED_APPS = [
@@ -103,6 +112,10 @@ export function AutomationCenterModal({
   onDeleteLiveAlert,
   onRunLiveAlertNow,
   onRefresh,
+  bgAssistantStatus,
+  bgAssistantNotice,
+  bgAssistantAdBusy,
+  onWatchBgAssistantUnlockAd,
 }: AutomationCenterModalProps) {
   const [tab, setTab] = useState<'controls' | 'live' | 'permissions' | 'history' | 'safety'>(
     'controls',
@@ -150,6 +163,11 @@ export function AutomationCenterModal({
       label: 'Phone Call Permission',
       detail: 'Places confirmed calls when approved; dialer stays available otherwise.',
       granted: Boolean(perms?.callPhoneGranted),
+    },
+    {
+      label: 'Calendar Access',
+      detail: 'Reads upcoming events on-device for briefings and meeting questions.',
+      granted: Boolean(perms?.calendarGranted),
     },
     {
       label: 'Notifications (STOP Bar)',
@@ -368,10 +386,28 @@ export function AutomationCenterModal({
                   </span>
                 </div>
                 <p className="mb-2.5 text-[11px] text-slate-400">
-                  Runs as a visible Android foreground service with an immediate STOP notification
-                  and optional floating assistant pill (requires Overlay permission).
+                  {bgAssistantStatus
+                    ? `${bgAssistantStatus.statusLabel} · Normal ("${bgAssistantStatus.normalWakeWord}"): ${formatMinutesSeconds(bgAssistantStatus.normalRemainingMs)}/30:00 · Badmash ("${bgAssistantStatus.badmashWakeWord}"): ${formatMinutesSeconds(bgAssistantStatus.badmashRemainingMs)}/30:00 · Reset: ${formatHoursMinutes(bgAssistantStatus.nextResetInMs)}`
+                    : 'Runs as a visible Android foreground service with an immediate STOP notification and optional floating assistant pill (requires Overlay permission).'}
                 </p>
+                {bgAssistantNotice && (
+                  <p className="mb-2 rounded border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-100">
+                    {bgAssistantNotice}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
+                  {bgAssistantStatus && !bgAssistantStatus.isUnlocked && (
+                    <button
+                      type="button"
+                      disabled={bgAssistantAdBusy}
+                      onClick={() => void onWatchBgAssistantUnlockAd?.()}
+                      className="rounded-lg border border-amber-400/55 bg-amber-500/20 px-3 py-1.5 font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                    >
+                      {bgAssistantAdBusy
+                        ? 'Loading Ad...'
+                        : `Watch Rewarded Ad (${bgAssistantStatus.adsRemaining} left)`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void onStartBackgroundAssistant(true)}

@@ -1784,10 +1784,24 @@ Available tools & their argument keys:
 - setAlarmOrTimer: { kind: "alarm"|"timer"|"open_clock", hour, minute, seconds, label }
 - manageFilesAndNotes: { operation, query, noteTitle, content }
 - openPlayStoreApp: { appNameOrQuery }
+- getWeather: { city }
+- getCalendarEvents: { hoursAhead }
+- weatherAndCalendarBrief: { city }
+- createReminder: { title, timeText, triggerAtMs }
+- listReminders: {}
+- cancelReminder: { idOrTitle }
+- checkEmails: { query, maxResults }
+- draftEmailReply: { to, subject, body, openComposer }
+- searchWeb: { query, openInBrowser }
+- pilotFindFlights: { from, to, dateLabel }
+- pilotDraftSocialPost: { platform, content, openComposer }
+- stopAssistantOperation: {}
 - waitMs: { durationMs }
 
 Safety rules:
-- Set requiresConfirmation=true for phone calls, sending WhatsApp messages, deleting items, payments/purchases, or sensitive system changes.
+- Never use the word "Ultron"; always refer to COSMIC.
+- Set requiresConfirmation=true for phone calls, sending WhatsApp messages, sending emails (sendEmail), publishing social/X posts (publishSocialPost), booking flights (bookFlight), payments/purchases (makePayment), deleting items, or sensitive system changes.
+- Always prefer draftEmailReply, pilotFindFlights, and pilotDraftSocialPost so the user reviews and confirms before sending, posting, booking, or paying.
 - Never target banking, OTP, password, or lock-screen fields.
 - Encode arguments JSON cleanly inside argsJson (a valid JSON object string).`;
 

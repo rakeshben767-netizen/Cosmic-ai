@@ -237,7 +237,7 @@ object UnityAdsManager {
                     rawErrorCode = error.name,
                     rawErrorMessage = message
                 )
-                if (trigger == "power_on" || trigger == "extra_time") {
+                if (trigger == "power_on" || trigger == "extra_time" || trigger == "bg_assistant_unlock") {
                     _userMessages.tryEmit("Please try again.")
                 }
                 emitRuleEvent(
@@ -283,7 +283,14 @@ object UnityAdsManager {
 
                 when (state) {
                     UnityAds.UnityAdsShowCompletionState.COMPLETED -> {
-                        _userMessages.tryEmit("Congratulations! Reward earned.")
+                        if (trigger == "bg_assistant_unlock") {
+                            appContext?.let { ctx ->
+                                val res = com.cosmicai.automation.BackgroundAssistantQuotaManager.recordCompletedUnlockAd(ctx)
+                                _userMessages.tryEmit(res.message)
+                            }
+                        } else {
+                            _userMessages.tryEmit("Congratulations! Reward earned.")
+                        }
                         emitRuleEvent(
                             AdRuleEvent(
                                 trigger = trigger,
@@ -297,8 +304,14 @@ object UnityAdsManager {
 
                     UnityAds.UnityAdsShowCompletionState.SKIPPED -> {
                         _counters.update { it.copy(skips = it.skips + 1) }
-                        if (trigger == "power_on" || trigger == "extra_time") {
-                            _userMessages.tryEmit("Please try again.")
+                        if (trigger == "power_on" || trigger == "extra_time" || trigger == "bg_assistant_unlock") {
+                            _userMessages.tryEmit(
+                                if (trigger == "bg_assistant_unlock") {
+                                    "Ad skipped — watch the full ad for it to count."
+                                } else {
+                                    "Please try again."
+                                }
+                            )
                         }
                         emitRuleEvent(
                             AdRuleEvent(
@@ -501,7 +514,7 @@ object UnityAdsManager {
     fun requestOrShowRewarded(trigger: String) {
         scope.launch {
             val normalizedTrigger = when (trigger) {
-                "app_load", "power_on", "interval_4m", "interval_3m", "extra_time" -> trigger
+                "app_load", "power_on", "interval_4m", "interval_3m", "extra_time", "bg_assistant_unlock" -> trigger
                 else -> "interval_4m"
             }
 
@@ -532,7 +545,9 @@ object UnityAdsManager {
                 return@launch
             }
 
-            val isStrictRewarded = normalizedTrigger == "power_on" || normalizedTrigger == "extra_time"
+            val isStrictRewarded = normalizedTrigger == "power_on" ||
+                normalizedTrigger == "extra_time" ||
+                normalizedTrigger == "bg_assistant_unlock"
             if (!isStrictRewarded &&
                 sdkPhase == SdkInitPhase.INITIALIZED &&
                 interstitialPhase == PlacementLoadPhase.LOADED
@@ -610,14 +625,19 @@ object UnityAdsManager {
 
         if (_rewardedState.value.phase == PlacementLoadPhase.LOADED) {
             showLoadedRewarded(activity, pending)
-        } else if (pending != "power_on" && pending != "extra_time" && _interstitialState.value.phase == PlacementLoadPhase.LOADED) {
+        } else if (
+            pending != "power_on" &&
+            pending != "extra_time" &&
+            pending != "bg_assistant_unlock" &&
+            _interstitialState.value.phase == PlacementLoadPhase.LOADED
+        ) {
             showLoadedInterstitial(activity, pending)
         }
     }
 
     private fun resolvePendingTriggerOnError(rawReason: String? = null) {
         val pending = pendingTrigger ?: return
-        if (pending != "power_on" && pending != "extra_time") {
+        if (pending != "power_on" && pending != "extra_time" && pending != "bg_assistant_unlock") {
             // Keep waiting during retry/interstitial fallback window until timeout expires
             return
         }
@@ -642,7 +662,9 @@ object UnityAdsManager {
             delay(timeoutMs)
             if (pendingTrigger == expectedTrigger && activeShowTrigger == null) {
                 pendingTrigger = null
-                val isStrictRewarded = expectedTrigger == "power_on" || expectedTrigger == "extra_time"
+                val isStrictRewarded = expectedTrigger == "power_on" ||
+                    expectedTrigger == "extra_time" ||
+                    expectedTrigger == "bg_assistant_unlock"
                 if (isStrictRewarded) {
                     _userMessages.tryEmit("Please try again.")
                 }

@@ -224,6 +224,16 @@ class MainActivity : AppCompatActivity() {
         PlayBillingManager.attachActivity(this)
         PlayBillingManager.initialize(applicationContext)
         observePlayBilling()
+        com.cosmicai.automation.BackgroundAssistantQuotaManager.ensureLoaded(applicationContext)
+        com.cosmicai.automation.BackgroundAssistantQuotaManager.setOnStateChangedListener { json ->
+            val payload = json.toString()
+            runOnUiThread {
+                webView?.evaluateJavascript(
+                    "window.__onCosmicBackgroundAssistantState && window.__onCosmicBackgroundAssistantState($payload);",
+                    null
+                )
+            }
+        }
 
         activeWebView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -231,6 +241,7 @@ class MainActivity : AppCompatActivity() {
                 if (!BuildConfig.IS_ADMIN_APP) {
                     pushUnityStateToWebView()
                 }
+                pushBackgroundAssistantStateToWebView()
             }
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -567,6 +578,16 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun pushBackgroundAssistantStateToWebView() {
+        val json = com.cosmicai.automation.BackgroundAssistantQuotaManager.getSnapshotJson(this).toString()
+        runOnUiThread {
+            webView?.evaluateJavascript(
+                "window.__onCosmicBackgroundAssistantState && window.__onCosmicBackgroundAssistantState($json);",
+                null
+            )
+        }
+    }
+
     private fun applyFullScreenMode() {
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
@@ -771,10 +792,13 @@ class MainActivity : AppCompatActivity() {
         if (!BuildConfig.IS_ADMIN_APP) {
             pushUnityStateToWebView()
         }
+        com.cosmicai.automation.BackgroundAssistantQuotaManager.setAppForeground(this, true)
+        pushBackgroundAssistantStateToWebView()
     }
 
     override fun onPause() {
         isActivityResumed = false
+        com.cosmicai.automation.BackgroundAssistantQuotaManager.setAppForeground(this, false)
         try {
             CookieManager.getInstance().flush()
         } catch (_: Exception) {
@@ -831,6 +855,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         dismissAuthPopup()
+        com.cosmicai.automation.BackgroundAssistantQuotaManager.setOnStateChangedListener(null)
         if (!BuildConfig.IS_ADMIN_APP) {
             UnityAdsManager.detachActivity(this)
         }

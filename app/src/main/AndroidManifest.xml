@@ -25,6 +25,10 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature
         android:name="android.hardware.microphone"
@@ -57,6 +61,7 @@
         <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.google.android.apps.photos" />
         <package android:name="com.google.android.deskclock" />
+        <package android:name="com.twitter.android" />
         <package android:name="com.android.vending" />
         <!-- Anti-tamper package visibility (Android 11+) -->
         <package android:name="com.chelpus.lackypatch" />
@@ -156,6 +161,15 @@
             android:name="com.cosmicai.automation.BackgroundAssistantService"
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone|mediaProjection" />
+
+        <receiver
+            android:name="com.cosmicai.automation.CosmicReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.cosmicai.action.FIRE_REMINDER" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

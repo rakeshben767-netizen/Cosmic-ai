@@ -25,6 +25,11 @@ import type {
   UnityAdsSnapshot,
 } from '../types/cosmic.ts';
 import type { PersistedSessionDurationState } from '../utils/sessionDuration.ts';
+import {
+  formatHoursMinutes,
+  formatMinutesSeconds,
+  type BackgroundAssistantStatusView,
+} from '../utils/backgroundAssistantQuota.ts';
 import { DiagnosticsDrawer } from './DiagnosticsDrawer.tsx';
 
 interface SettingsFeaturesModalProps {
@@ -55,6 +60,11 @@ interface SettingsFeaturesModalProps {
   onClearRecentSessions?: () => void;
   onReloadRewardedAd?: () => void;
   onOpenAutomationHub?: () => void;
+  bgAssistantStatus?: BackgroundAssistantStatusView;
+  bgAssistantNotice?: string | null;
+  bgAssistantAdBusy?: boolean;
+  onToggleBackgroundAssistant?: (enabled: boolean) => Promise<unknown>;
+  onWatchBgAssistantUnlockAd?: () => Promise<unknown>;
 }
 
 const OPTIONAL_FEATURE_ITEMS: Array<{
@@ -154,6 +164,11 @@ export function SettingsFeaturesModal({
   onClearRecentSessions,
   onReloadRewardedAd,
   onOpenAutomationHub,
+  bgAssistantStatus,
+  bgAssistantNotice,
+  bgAssistantAdBusy,
+  onToggleBackgroundAssistant,
+  onWatchBgAssistantUnlockAd,
 }: SettingsFeaturesModalProps) {
   const [section, setSection] = useState<'features' | 'knowledge' | 'diagnostics'>('features');
   const [searchQuery, setSearchQuery] = useState('');
@@ -303,6 +318,135 @@ export function SettingsFeaturesModal({
                   </button>
                 )}
               </div>
+
+              {bgAssistantStatus && (
+                <div
+                  className="rounded-xl border border-white/10 bg-[#131726]/85 p-3 space-y-2.5"
+                  data-testid="settings-background-assistant-card"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold text-white">
+                        <Mic className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>BACKGROUND ASSISTANT</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        {bgAssistantStatus.statusLabel}
+                        {bgAssistantStatus.isUnlocked && bgAssistantStatus.unlockRemainingMs > 0
+                          ? ` · Unlock expires in ${formatHoursMinutes(bgAssistantStatus.unlockRemainingMs)}`
+                          : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={bgAssistantStatus.enabled && bgAssistantStatus.isUnlocked}
+                      aria-label="Toggle Background Assistant"
+                      data-testid="toggle-background-assistant"
+                      onClick={() =>
+                        void onToggleBackgroundAssistant?.(
+                          !(bgAssistantStatus.enabled && bgAssistantStatus.isUnlocked),
+                        )
+                      }
+                      className={`shrink-0 rounded-lg border px-3 py-1.5 text-[11px] font-bold transition-colors ${
+                        bgAssistantStatus.enabled && bgAssistantStatus.isUnlocked
+                          ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-100'
+                          : 'border-white/15 bg-white/5 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {bgAssistantStatus.enabled && bgAssistantStatus.isUnlocked ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  {!bgAssistantStatus.isUnlocked && (
+                    <div className="space-y-2 rounded-lg border border-amber-400/30 bg-[#0b0e17] p-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-amber-200">
+                          Watch {bgAssistantStatus.adsRemaining} more rewarded ad
+                          {bgAssistantStatus.adsRemaining === 1 ? '' : 's'} to unlock (24h)
+                        </span>
+                        <span className="font-mono text-amber-300">
+                          {bgAssistantStatus.adsCompletedCount}/{bgAssistantStatus.requiredAds}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full bg-amber-400 transition-all"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (bgAssistantStatus.adsCompletedCount /
+                                  Math.max(1, bgAssistantStatus.requiredAds)) *
+                                  100,
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={bgAssistantAdBusy}
+                        onClick={() => void onWatchBgAssistantUnlockAd?.()}
+                        data-testid="watch-bg-unlock-ad-btn"
+                        className="w-full rounded-lg border border-amber-400/60 bg-amber-500/20 px-3 py-1.5 text-[11px] font-bold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                      >
+                        {bgAssistantAdBusy
+                          ? 'Loading Rewarded Ad...'
+                          : `Watch Rewarded Ad (${bgAssistantStatus.adsRemaining} remaining)`}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg border border-white/8 bg-[#0b0e17] p-2">
+                      <div className="text-[10px] font-bold text-sky-300 uppercase">
+                        Normal · &ldquo;{bgAssistantStatus.normalWakeWord}&rdquo;
+                      </div>
+                      <div
+                        className={`mt-0.5 font-mono text-xs font-bold ${
+                          bgAssistantStatus.normalLimitReached ? 'text-red-300' : 'text-white'
+                        }`}
+                      >
+                        {formatMinutesSeconds(bgAssistantStatus.normalRemainingMs)} / 30:00
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/8 bg-[#0b0e17] p-2">
+                      <div className="text-[10px] font-bold text-purple-300 uppercase">
+                        Badmash · &ldquo;{bgAssistantStatus.badmashWakeWord}&rdquo;
+                      </div>
+                      <div
+                        className={`mt-0.5 font-mono text-xs font-bold ${
+                          bgAssistantStatus.badmashLimitReached ? 'text-red-300' : 'text-white'
+                        }`}
+                      >
+                        {formatMinutesSeconds(bgAssistantStatus.badmashRemainingMs)} / 30:00
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-[10.5px] text-slate-400">
+                    Next daily usage reset: {formatHoursMinutes(bgAssistantStatus.nextResetInMs)} ·
+                    Counts active background interactions only (idle &amp; foreground excluded).
+                  </div>
+
+                  {bgAssistantStatus.normalLimitReached && (
+                    <div className="rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] text-red-200">
+                      {bgAssistantStatus.limitMessageNormal}
+                    </div>
+                  )}
+                  {bgAssistantStatus.badmashLimitReached && (
+                    <div className="rounded-lg border border-red-400/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] text-red-200">
+                      {bgAssistantStatus.limitMessageBadmash}
+                    </div>
+                  )}
+                  {bgAssistantNotice && (
+                    <div className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1.5 text-[11px] text-sky-100">
+                      {bgAssistantNotice}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="rounded-xl border border-white/10 bg-[#131726]/70 p-3">
                 <div className="mb-2.5 flex items-center gap-1.5">

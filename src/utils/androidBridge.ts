@@ -90,6 +90,18 @@ export interface CosmicNativeBridge {
   openAutomationControlCenter?: () => Promise<NativeActionResponse>;
   startBackgroundAssistant?: (mode?: string, showOverlay?: boolean) => Promise<NativeActionResponse>;
   stopBackgroundAssistant?: () => Promise<NativeActionResponse>;
+  getBackgroundAssistantState?: () => Promise<Record<string, unknown> | null>;
+  setBackgroundAssistantEnabled?: (enabled: boolean) => Promise<NativeActionResponse>;
+  setBackgroundAssistantMode?: (mode: string) => Promise<NativeActionResponse>;
+  requestBgAssistantUnlockAd?: () => Promise<NativeActionResponse>;
+  setGmailAccessToken?: (token: string) => Promise<NativeActionResponse>;
+  createReminder?: (title: string, timeText: string, mode?: string) => Promise<NativeActionResponse>;
+  listReminders?: () => Promise<NativeActionResponse>;
+  getUpcomingCalendarEvents?: (hoursAhead?: number) => Promise<NativeActionResponse>;
+  checkEmails?: (query?: string) => Promise<NativeActionResponse>;
+  draftEmailReply?: (to: string, subject: string, body: string) => Promise<NativeActionResponse>;
+  pilotFindFlights?: (from: string, to: string, dateLabel?: string) => Promise<NativeActionResponse>;
+  pilotDraftSocialPost?: (platform: string, content: string) => Promise<NativeActionResponse>;
   getAutomationStatus?: () => Promise<AutomationRuntimeStatus | null>;
   getAutomationHistory?: () => Promise<AutomationHistoryEntry[]>;
   clearAutomationHistory?: () => Promise<NativeActionResponse>;
@@ -159,6 +171,18 @@ interface RawAndroidWebViewBridge {
   openAutomationControlCenter?: () => string;
   startBackgroundAssistant?: (mode: string, showOverlay: boolean) => string;
   stopBackgroundAssistant?: () => string;
+  getBackgroundAssistantState?: () => string;
+  setBackgroundAssistantEnabled?: (enabled: boolean) => string;
+  setBackgroundAssistantMode?: (mode: string) => string;
+  requestBgAssistantUnlockAd?: () => string;
+  setGmailAccessToken?: (token: string) => string;
+  createReminder?: (title: string, timeText: string, mode: string) => string;
+  listReminders?: () => string;
+  getUpcomingCalendarEvents?: (hoursAhead: number) => string;
+  checkEmails?: (query: string) => string;
+  draftEmailReply?: (to: string, subject: string, body: string) => string;
+  pilotFindFlights?: (from: string, to: string, dateLabel: string) => string;
+  pilotDraftSocialPost?: (platform: string, content: string) => string;
   getAutomationStatus?: () => string;
   getAutomationHistory?: () => string;
   clearAutomationHistory?: () => string;
@@ -404,6 +428,85 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
       stopBackgroundAssistant: webViewBridge.stopBackgroundAssistant
         ? async () =>
             safeParseBridgeJson(webViewBridge.stopBackgroundAssistant!(), 'stopBackgroundAssistant')
+        : undefined,
+      getBackgroundAssistantState: webViewBridge.getBackgroundAssistantState
+        ? async () => {
+            try {
+              const parsed = JSON.parse(webViewBridge.getBackgroundAssistantState!());
+              return parsed && typeof parsed === 'object'
+                ? (parsed as Record<string, unknown>)
+                : null;
+            } catch {
+              return null;
+            }
+          }
+        : undefined,
+      setBackgroundAssistantEnabled: webViewBridge.setBackgroundAssistantEnabled
+        ? async (enabled: boolean) =>
+            safeParseBridgeJson(
+              webViewBridge.setBackgroundAssistantEnabled!(Boolean(enabled)),
+              'setBackgroundAssistantEnabled',
+            )
+        : undefined,
+      setBackgroundAssistantMode: webViewBridge.setBackgroundAssistantMode
+        ? async (mode: string) =>
+            safeParseBridgeJson(
+              webViewBridge.setBackgroundAssistantMode!(mode),
+              'setBackgroundAssistantMode',
+            )
+        : undefined,
+      requestBgAssistantUnlockAd: webViewBridge.requestBgAssistantUnlockAd
+        ? async () =>
+            safeParseBridgeJson(
+              webViewBridge.requestBgAssistantUnlockAd!(),
+              'requestBgAssistantUnlockAd',
+            )
+        : undefined,
+      setGmailAccessToken: webViewBridge.setGmailAccessToken
+        ? async (token: string) =>
+            safeParseBridgeJson(webViewBridge.setGmailAccessToken!(token), 'setGmailAccessToken')
+        : undefined,
+      createReminder: webViewBridge.createReminder
+        ? async (title: string, timeText: string, mode = 'normal') =>
+            safeParseBridgeJson(
+              webViewBridge.createReminder!(title, timeText, mode),
+              'createReminder',
+            )
+        : undefined,
+      listReminders: webViewBridge.listReminders
+        ? async () => safeParseBridgeJson(webViewBridge.listReminders!(), 'listReminders')
+        : undefined,
+      getUpcomingCalendarEvents: webViewBridge.getUpcomingCalendarEvents
+        ? async (hoursAhead = 24) =>
+            safeParseBridgeJson(
+              webViewBridge.getUpcomingCalendarEvents!(hoursAhead),
+              'getUpcomingCalendarEvents',
+            )
+        : undefined,
+      checkEmails: webViewBridge.checkEmails
+        ? async (query = 'is:unread') =>
+            safeParseBridgeJson(webViewBridge.checkEmails!(query), 'checkEmails')
+        : undefined,
+      draftEmailReply: webViewBridge.draftEmailReply
+        ? async (to: string, subject: string, body: string) =>
+            safeParseBridgeJson(
+              webViewBridge.draftEmailReply!(to, subject, body),
+              'draftEmailReply',
+            )
+        : undefined,
+      pilotFindFlights: webViewBridge.pilotFindFlights
+        ? async (from: string, to: string, dateLabel = '') =>
+            safeParseBridgeJson(
+              webViewBridge.pilotFindFlights!(from, to, dateLabel),
+              'pilotFindFlights',
+            )
+        : undefined,
+      pilotDraftSocialPost: webViewBridge.pilotDraftSocialPost
+        ? async (platform: string, content: string) =>
+            safeParseBridgeJson(
+              webViewBridge.pilotDraftSocialPost!(platform, content),
+              'pilotDraftSocialPost',
+            )
         : undefined,
       getAutomationStatus: webViewBridge.getAutomationStatus
         ? async () => {

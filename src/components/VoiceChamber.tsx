@@ -129,7 +129,7 @@ export function VoiceChamber({
 
   return (
     <div data-testid="cosmic-voice-chamber" className="relative h-full w-full overflow-hidden">
-      {/* Full-Viewport 3D Cosmic Ball Scene */}
+      {/* Full-Viewport 2D Cosmic Ball Scene */}
       <CosmicKnightCanvas
         mode={mode}
         cosmicState={cosmicState}

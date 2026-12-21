@@ -95,7 +95,8 @@ object PermissionManager {
             batteryOptimizationIgnored = isIgnoringBatteryOptimizations(context),
             mediaImagesGranted = isMediaPermissionGranted(context),
             screenCaptureConsentActive = screenCaptureConsentActive,
-            callPhoneGranted = hasPermission(context, Manifest.permission.CALL_PHONE)
+            callPhoneGranted = hasPermission(context, Manifest.permission.CALL_PHONE),
+            calendarGranted = hasPermission(context, Manifest.permission.READ_CALENDAR)
         )
     }
 

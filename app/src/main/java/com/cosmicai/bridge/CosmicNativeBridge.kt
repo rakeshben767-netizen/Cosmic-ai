@@ -12,11 +12,15 @@ import com.cosmicai.app.MainActivity
 import com.cosmicai.automation.ActionResult
 import com.cosmicai.automation.AppLaunchManager
 import com.cosmicai.automation.AutomationHistoryManager
+import com.cosmicai.automation.BackgroundAssistantQuotaManager
 import com.cosmicai.automation.BackgroundAssistantService
 import com.cosmicai.automation.ContactManager
 import com.cosmicai.automation.DeviceSettingsManager
+import com.cosmicai.automation.GmailAssistantManager
 import com.cosmicai.automation.MusicControlManager
 import com.cosmicai.automation.PhoneControlManager
+import com.cosmicai.automation.PilotModeManager
+import com.cosmicai.automation.RemindersAndCalendarManager
 import com.cosmicai.automation.ScreenUnderstandingManager
 import com.cosmicai.automation.WhatsAppAutomationManager
 import com.cosmicai.billing.PlayBillingManager
@@ -265,15 +269,12 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun startBackgroundAssistant(mode: String?, showOverlay: Boolean): String {
         return try {
-            BackgroundAssistantService.start(
+            val res = BackgroundAssistantService.start(
                 context,
                 mode = if (mode == "badmash") "badmash" else "normal",
                 showOverlay = showOverlay
             )
-            ActionResult(
-                ok = true,
-                message = "COSMIC Background Assistant started with persistent STOP notification."
-            ).toJsonString()
+            res.toJsonString()
         } catch (e: Exception) {
             ActionResult(ok = false, message = "Could not start background assistant: ${e.message}").toJsonString()
         }
@@ -282,7 +283,132 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun stopBackgroundAssistant(): String {
         BackgroundAssistantService.stopAll(context)
-        return ActionResult(ok = true, message = "Stopped COSMIC Background Assistant.").toJsonString()
+        return ActionResult(
+            ok = true,
+            message = "Stopped COSMIC Background Assistant.",
+            data = BackgroundAssistantQuotaManager.getSnapshotJson(context)
+        ).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun getBackgroundAssistantState(): String {
+        return BackgroundAssistantQuotaManager.getSnapshotJson(context).toString()
+    }
+
+    @JavascriptInterface
+    fun setBackgroundAssistantEnabled(enabled: Boolean): String {
+        return if (enabled) {
+            BackgroundAssistantService.start(context, mode = "normal", showOverlay = true).toJsonString()
+        } else {
+            BackgroundAssistantService.stopAll(context)
+            ActionResult(
+                ok = true,
+                message = "Background Assistant turned OFF.",
+                data = BackgroundAssistantQuotaManager.getSnapshotJson(context)
+            ).toJsonString()
+        }
+    }
+
+    @JavascriptInterface
+    fun setBackgroundAssistantMode(mode: String?): String {
+        val norm = if (mode?.equals("badmash", ignoreCase = true) == true) "badmash" else "normal"
+        BackgroundAssistantService.updateMode(context, norm)
+        return ActionResult(
+            ok = true,
+            message = "Background wake phrase set to ${if (norm == "badmash") "\"COSMIC BADMASH\"" else "\"COSMIC\""}.",
+            data = BackgroundAssistantQuotaManager.getSnapshotJson(context)
+        ).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun requestBgAssistantUnlockAd(): String {
+        if (BuildConfig.IS_ADMIN_APP) {
+            return ActionResult(ok = false, message = "Ads disabled in Admin edition.").toJsonString()
+        }
+        if (CosmicSecurityGuard.isCompromised(context)) {
+            return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
+        }
+        UnityAdsManager.requestOrShowRewarded("bg_assistant_unlock")
+        return JSONObject()
+            .put("ok", true)
+            .put("trigger", "bg_assistant_unlock")
+            .put("message", "Rewarded ad requested for Background Assistant unlock.")
+            .toString()
+    }
+
+    @JavascriptInterface
+    fun setGmailAccessToken(token: String?): String {
+        GmailAssistantManager.storeAuthorizedToken(context, token)
+        return ActionResult(
+            ok = true,
+            message = if (token.isNullOrBlank()) "Gmail token cleared." else "Gmail authorization updated."
+        ).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun createReminder(title: String?, timeText: String?, mode: String?): String {
+        val cleanTitle = title?.trim().orEmpty()
+        val parsedMs = RemindersAndCalendarManager.parseReminderTimeMs(timeText?.trim().orEmpty())
+            ?: return ActionResult(
+                ok = false,
+                status = "clarification_needed",
+                message = "Please specify a clear future date and time for '$cleanTitle'."
+            ).toJsonString()
+        val res = RemindersAndCalendarManager.scheduleReminder(
+            context,
+            cleanTitle,
+            parsedMs,
+            if (mode == "badmash") "badmash" else "normal"
+        )
+        return recordAndSerialize("Reminder: $cleanTitle", "Schedule reminder", "AlarmManager", res)
+    }
+
+    @JavascriptInterface
+    fun listReminders(): String {
+        return RemindersAndCalendarManager.listReminders(context).toJsonString()
+    }
+
+    @JavascriptInterface
+    fun getUpcomingCalendarEvents(hoursAhead: Int): String {
+        val res = RemindersAndCalendarManager.getUpcomingCalendarEvents(context, hoursAhead)
+        return recordAndSerialize("Calendar events", "Read calendar", "CalendarContract", res)
+    }
+
+    @JavascriptInterface
+    fun checkEmails(query: String?): String {
+        val res = runBlocking { GmailAssistantManager.searchEmails(context, query.orEmpty(), 5) }
+        return recordAndSerialize("Check emails: ${query.orEmpty()}", "Search Gmail", "Gmail", res)
+    }
+
+    @JavascriptInterface
+    fun draftEmailReply(to: String?, subject: String?, body: String?): String {
+        val res = GmailAssistantManager.draftEmailReply(
+            context,
+            to.orEmpty(),
+            subject.orEmpty(),
+            body.orEmpty(),
+            openComposer = true
+        )
+        return recordAndSerialize("Draft email reply", "Prepare email draft", "Gmail Draft", res)
+    }
+
+    @JavascriptInterface
+    fun pilotFindFlights(from: String?, to: String?, dateLabel: String?): String {
+        val res = runBlocking {
+            PilotModeManager.findFlights(context, from.orEmpty(), to.orEmpty(), dateLabel.orEmpty())
+        }
+        return recordAndSerialize("Pilot flights: $from -> $to", "Open Google Flights", "Google Flights", res)
+    }
+
+    @JavascriptInterface
+    fun pilotDraftSocialPost(platform: String?, content: String?): String {
+        val res = PilotModeManager.draftSocialPost(
+            context,
+            platform ?: "x",
+            content.orEmpty(),
+            openComposer = true
+        )
+        return recordAndSerialize("Pilot draft post", "Prepare social post draft", platform ?: "X", res)
     }
 
     @JavascriptInterface
@@ -339,7 +465,7 @@ class CosmicNativeBridge(private val context: Context) {
             return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
         }
         val cleanTrigger = when (trigger?.trim()) {
-            "app_load", "power_on", "interval_4m", "interval_3m", "extra_time" -> trigger.trim()
+            "app_load", "power_on", "interval_4m", "interval_3m", "extra_time", "bg_assistant_unlock" -> trigger.trim()
             else -> "interval_4m"
         }
         UnityAdsManager.requestOrShowRewarded(cleanTrigger)

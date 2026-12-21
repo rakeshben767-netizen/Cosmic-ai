@@ -55,7 +55,11 @@ object GeminiTaskPlanner {
                         val needsConf = requiresConf ||
                             tool == "callContact" ||
                             tool == "makeCall" ||
-                            tool == "sendWhatsAppMessage"
+                            tool == "sendWhatsAppMessage" ||
+                            tool == "sendEmail" ||
+                            tool == "publishSocialPost" ||
+                            tool == "bookFlight" ||
+                            tool == "makePayment"
                         add(
                             AutomationStep(
                                 tool = tool,
@@ -202,6 +206,121 @@ object GeminiTaskPlanner {
                         tool = "inspectScreen",
                         args = JSONObject().put("question", command).put("includeScreenshot", false),
                         description = "Inspect current screen content"
+                    )
+                )
+            }
+            (lower.contains("weather") || lower.contains("mausam")) &&
+                (lower.contains("calendar") || lower.contains("meeting") || lower.contains("schedule")) -> {
+                steps.add(
+                    AutomationStep(
+                        tool = "weatherAndCalendarBrief",
+                        args = JSONObject().put("city", "Mumbai"),
+                        description = "Get weather and calendar brief"
+                    )
+                )
+            }
+            lower.contains("weather") || lower.contains("mausam") -> {
+                val city = Regex("(?:in|at|of|ka|ki|for)\\s+([a-zA-Z ]{2,24})").find(command)?.groupValues?.get(1)?.trim()
+                    ?: "Mumbai"
+                steps.add(
+                    AutomationStep(
+                        tool = "getWeather",
+                        args = JSONObject().put("city", city),
+                        description = "Check live weather for $city"
+                    )
+                )
+            }
+            lower.contains("remind me") || lower.contains("yaad dilana") || lower.contains("reminder") -> {
+                if (lower.contains("list") || lower.contains("show") || lower.contains("bata")) {
+                    steps.add(
+                        AutomationStep(
+                            tool = "listReminders",
+                            args = JSONObject(),
+                            description = "List upcoming reminders"
+                        )
+                    )
+                } else {
+                    val title = command
+                        .replace(Regex("(?i)(cosmic|badmash|remind me to|remind me|mujhe|yaad dilana|yaad dila dena|reminder lagao)"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .ifBlank { command }
+                    steps.add(
+                        AutomationStep(
+                            tool = "createReminder",
+                            args = JSONObject().put("title", title).put("timeText", command),
+                            description = "Schedule reminder: $title"
+                        )
+                    )
+                }
+            }
+            lower.contains("calendar") || lower.contains("meeting") || lower.contains("schedule") -> {
+                steps.add(
+                    AutomationStep(
+                        tool = "getCalendarEvents",
+                        args = JSONObject().put("hoursAhead", 24),
+                        description = "Read upcoming calendar events"
+                    )
+                )
+            }
+            lower.contains("email") || lower.contains("gmail") || lower.contains("mail") -> {
+                if (lower.contains("reply") || lower.contains("draft") || lower.contains("write") || lower.contains("likho")) {
+                    steps.add(
+                        AutomationStep(
+                            tool = "draftEmailReply",
+                            args = JSONObject().put("to", "").put("subject", "Reply").put("body", command).put("openComposer", true),
+                            description = "Prepare email draft for review (never auto-sends)",
+                            requiresConfirmation = false
+                        )
+                    )
+                } else {
+                    val q = if (lower.contains("new") || lower.contains("unread") || lower.contains("naya")) "is:unread" else command
+                    steps.add(
+                        AutomationStep(
+                            tool = "checkEmails",
+                            args = JSONObject().put("query", q).put("maxResults", 5),
+                            description = "Check Gmail messages"
+                        )
+                    )
+                }
+            }
+            lower.contains("flight") -> {
+                val routeMatch = Regex("(?i)from\\s+([a-zA-Z ]{2,20})\\s+to\\s+([a-zA-Z ]{2,20})").find(command)
+                val fromCity = routeMatch?.groupValues?.get(1)?.trim().orEmpty()
+                val toCity = routeMatch?.groupValues?.get(2)?.trim().orEmpty()
+                steps.add(
+                    AutomationStep(
+                        tool = "pilotFindFlights",
+                        args = JSONObject().put("from", fromCity).put("to", toCity).put("dateLabel", ""),
+                        description = "Pilot Mode: Search flights for review"
+                    )
+                )
+            }
+            lower.contains("post on x") || lower.contains("tweet") || lower.contains("x par post") -> {
+                val text = command
+                    .replace(Regex("(?i)(pilot mode|cosmic|badmash|post on x|tweet|x par post karo|x par post)"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .ifBlank { command }
+                steps.add(
+                    AutomationStep(
+                        tool = "pilotDraftSocialPost",
+                        args = JSONObject().put("platform", "x").put("content", text).put("openComposer", true),
+                        description = "Pilot Mode: Prepare X draft for confirmation"
+                    )
+                )
+            }
+            lower.contains("search web") || lower.contains("google") || lower.contains("search for") -> {
+                val q = command
+                    .replace(Regex("(?i)(cosmic|badmash|search web|google|search for|search)"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .ifBlank { command }
+                steps.add(
+                    AutomationStep(
+                        tool = "searchWeb",
+                        args = JSONObject().put("query", q).put("openInBrowser", lower.contains("open")),
+                        description = "Search web for '$q'"
                     )
                 )
             }

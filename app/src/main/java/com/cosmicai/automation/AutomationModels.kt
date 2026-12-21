@@ -170,7 +170,8 @@ data class PermissionSnapshot(
     val batteryOptimizationIgnored: Boolean,
     val mediaImagesGranted: Boolean,
     val screenCaptureConsentActive: Boolean,
-    val callPhoneGranted: Boolean
+    val callPhoneGranted: Boolean,
+    val calendarGranted: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("accessibilityEnabled", accessibilityEnabled)
@@ -183,6 +184,7 @@ data class PermissionSnapshot(
         put("mediaImagesGranted", mediaImagesGranted)
         put("screenCaptureConsentActive", screenCaptureConsentActive)
         put("callPhoneGranted", callPhoneGranted)
+        put("calendarGranted", calendarGranted)
     }
 }
 

@@ -177,6 +177,7 @@ export interface PermissionStatusSnapshot {
   mediaImagesGranted: boolean;
   screenCaptureConsentActive: boolean;
   callPhoneGranted: boolean;
+  calendarGranted?: boolean;
 }
 
 export interface AutomationRuntimeStatus {
@@ -385,7 +386,8 @@ export type AdTriggerType =
   | 'power_on'
   | 'interval_4m'
   | 'interval_3m'
-  | 'extra_time';
+  | 'extra_time'
+  | 'bg_assistant_unlock';
 
 export type AdResolutionOutcome =
   | 'completed'

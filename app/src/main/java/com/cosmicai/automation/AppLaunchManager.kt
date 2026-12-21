@@ -53,7 +53,17 @@ object AppLaunchManager {
         "dialer" to listOf("com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer"),
         "messages" to listOf("com.google.android.apps.messaging", "com.android.mms"),
         "calculator" to listOf("com.google.android.calculator", "com.android.calculator2"),
-        "notes" to listOf("com.google.android.keep", "com.samsung.android.app.notes")
+        "notes" to listOf("com.google.android.keep", "com.samsung.android.app.notes"),
+        "x" to listOf("com.twitter.android"),
+        "twitter" to listOf("com.twitter.android"),
+        "makemytrip" to listOf("com.makemytrip"),
+        "goibibo" to listOf("com.goibibo"),
+        "cleartrip" to listOf("com.cleartrip.android"),
+        "uber" to listOf("com.ubercab"),
+        "swiggy" to listOf("in.swiggy.android"),
+        "zomato" to listOf("com.application.zomato"),
+        "amazon" to listOf("in.amazon.mShop.android.shopping"),
+        "flipkart" to listOf("com.flipkart.android")
     )
 
     private fun isReverseDomainPackage(value: String): Boolean {

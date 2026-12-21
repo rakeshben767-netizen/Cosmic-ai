@@ -90,6 +90,11 @@ export default function App() {
     pendingActionConfirmation,
     automationHistory,
     automationStatus,
+    bgAssistantStatus,
+    bgAssistantNotice,
+    bgAssistantAdBusy,
+    toggleBackgroundAssistant,
+    watchBgAssistantUnlockAd,
     errorMessage,
     micNotice,
     backendUrl,
@@ -1353,6 +1358,10 @@ export default function App() {
         onDeleteLiveAlert={deleteLiveAlert}
         onRunLiveAlertNow={runLiveAlertNow}
         onRefresh={refreshAutomationData}
+        bgAssistantStatus={bgAssistantStatus}
+        bgAssistantNotice={bgAssistantNotice}
+        bgAssistantAdBusy={bgAssistantAdBusy}
+        onWatchBgAssistantUnlockAd={watchBgAssistantUnlockAd}
       />
 
       {/* COSMIC Settings, Features, Live News & Diagnostics */}
@@ -1387,6 +1396,11 @@ export default function App() {
           void refreshAutomationData();
           setAutomationCenterOpen(true);
         }}
+        bgAssistantStatus={bgAssistantStatus}
+        bgAssistantNotice={bgAssistantNotice}
+        bgAssistantAdBusy={bgAssistantAdBusy}
+        onToggleBackgroundAssistant={toggleBackgroundAssistant}
+        onWatchBgAssistantUnlockAd={watchBgAssistantUnlockAd}
       />
 
       {/* Owner-Only Business & Security Admin Panel (web preview only; User APK stays 100% pure consumer UI) */}

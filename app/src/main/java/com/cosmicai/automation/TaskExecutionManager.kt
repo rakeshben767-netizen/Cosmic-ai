@@ -237,6 +237,74 @@ object TaskExecutionManager {
                 context,
                 args.optString("appNameOrQuery", "")
             )
+            "getWeather" -> {
+                val city = args.optString("city", "Mumbai").ifBlank { "Mumbai" }
+                val res = com.cosmicai.livedata.WeatherDataManager.fetchWeather(context, city)
+                ActionResult(ok = res.ok, message = res.summary, target = "Open-Meteo")
+            }
+            "getCalendarEvents" -> RemindersAndCalendarManager.getUpcomingCalendarEvents(
+                context,
+                args.optInt("hoursAhead", 24)
+            )
+            "weatherAndCalendarBrief" -> PilotModeManager.weatherAndCalendarBrief(
+                context,
+                args.optString("city", "Mumbai").ifBlank { "Mumbai" }
+            )
+            "createReminder" -> {
+                val title = args.optString("title", args.optString("message", ""))
+                val timeText = args.optString("timeText", args.optString("when", ""))
+                val triggerAtMs = args.optLong("triggerAtMs", 0L).takeIf { it > 0L }
+                    ?: RemindersAndCalendarManager.parseReminderTimeMs(timeText)
+                if (triggerAtMs == null) {
+                    ActionResult(
+                        ok = false,
+                        status = "clarification_needed",
+                        message = "When should I remind you about '${title.ifBlank { "this" }}'? Please tell me the exact date or time."
+                    )
+                } else {
+                    RemindersAndCalendarManager.scheduleReminder(context, title, triggerAtMs, mode)
+                }
+            }
+            "listReminders" -> RemindersAndCalendarManager.listReminders(context)
+            "cancelReminder" -> RemindersAndCalendarManager.cancelReminder(
+                context,
+                args.optString("idOrTitle", args.optString("title", ""))
+            )
+            "checkEmails" -> GmailAssistantManager.searchEmails(
+                context,
+                args.optString("query", "is:unread"),
+                args.optInt("maxResults", 5)
+            )
+            "draftEmailReply" -> GmailAssistantManager.draftEmailReply(
+                context,
+                args.optString("to", args.optString("recipient", "")),
+                args.optString("subject", ""),
+                args.optString("body", ""),
+                args.optBoolean("openComposer", true)
+            )
+            "searchWeb" -> PilotModeManager.searchWebAndOpen(
+                context,
+                args.optString("query", ""),
+                args.optBoolean("openInBrowser", false)
+            )
+            "pilotFindFlights" -> PilotModeManager.findFlights(
+                context,
+                args.optString("from", args.optString("fromCity", "")),
+                args.optString("to", args.optString("toCity", "")),
+                args.optString("dateLabel", args.optString("date", ""))
+            )
+            "pilotDraftSocialPost" -> PilotModeManager.draftSocialPost(
+                context,
+                args.optString("platform", "x"),
+                args.optString("content", args.optString("text", "")),
+                args.optBoolean("openComposer", true)
+            )
+            "stopAssistantOperation" -> {
+                VoiceCommandProcessor.stopSpeaking()
+                VoiceCommandProcessor.stopListening()
+                BackgroundAssistantQuotaManager.clearAllActivePhases(context)
+                ActionResult(ok = true, message = "Cancelled current operation.")
+            }
             "waitMs" -> {
                 val ms = args.optLong("durationMs", 700L).coerceIn(100L, 4000L)
                 delay(ms)

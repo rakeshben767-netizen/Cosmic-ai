@@ -80,9 +80,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cosmicai.ads.UnityAdsManager
 import com.cosmicai.automation.AppLaunchManager
 import com.cosmicai.automation.AutomationHistoryEntry
 import com.cosmicai.automation.AutomationHistoryManager
+import com.cosmicai.automation.BackgroundAssistantQuotaManager
 import com.cosmicai.automation.BackgroundAssistantService
 import com.cosmicai.automation.CosmicNote
 import com.cosmicai.automation.DeviceSettingsManager
@@ -97,7 +99,9 @@ import com.cosmicai.livedata.LiveSearchManager
 import com.cosmicai.livedata.NotificationAlertManager
 import com.cosmicai.livedata.SourceVerificationManager
 import com.cosmicai.livedata.YouTubeSearchManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -126,6 +130,20 @@ fun CosmicAutomationScreen(
     val overlayVisible by BackgroundAssistantService.overlayVisible.collectAsState()
     val micActive by BackgroundAssistantService.micActive.collectAsState()
     val isRecording by BackgroundAssistantService.isRecordingScreen.collectAsState()
+    val bgLastNotice by BackgroundAssistantService.lastNotice.collectAsState()
+    var bgQuotaTick by remember { mutableIntStateOf(0) }
+    val bgQuotaJson by BackgroundAssistantQuotaManager.snapshotFlow.collectAsState()
+
+    LaunchedEffect(Unit) {
+        BackgroundAssistantQuotaManager.ensureLoaded(context)
+        while (true) {
+            delay(1000L)
+            bgQuotaTick++
+        }
+    }
+    val liveBgState = remember(bgQuotaJson, bgQuotaTick) {
+        BackgroundAssistantQuotaManager.getSnapshotJson(context)
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var activeMode by remember { mutableStateOf("normal") }
@@ -183,7 +201,10 @@ fun CosmicAutomationScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = activeMode == "normal",
-                        onClick = { activeMode = "normal" },
+                        onClick = {
+                            activeMode = "normal"
+                            BackgroundAssistantService.updateMode(context, "normal")
+                        },
                         label = { Text("Normal") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = CosmicPalette.CyanAccent.copy(alpha = 0.22f),
@@ -192,7 +213,10 @@ fun CosmicAutomationScreen(
                     )
                     FilterChip(
                         selected = activeMode == "badmash",
-                        onClick = { activeMode = "badmash" },
+                        onClick = {
+                            activeMode = "badmash"
+                            BackgroundAssistantService.updateMode(context, "badmash")
+                        },
                         label = { Text("Badmash") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = CosmicPalette.AmberBadmash.copy(alpha = 0.22f),
@@ -333,9 +357,11 @@ fun CosmicAutomationScreen(
                     context = context,
                     mode = activeMode,
                     bgRunning = bgRunning,
+                    bgQuota = liveBgState,
+                    bgNotice = bgLastNotice,
                     overlayVisible = overlayVisible,
                     isRecording = isRecording,
-                    onResult = { statusBanner = it; permTick++ },
+                    onResult = { statusBanner = it; permTick++; bgQuotaTick++ },
                     onRequestScreenRecordConsent = onRequestScreenRecordConsent,
                     onPickDocument = onLaunchDocumentPicker
                 )
@@ -400,6 +426,8 @@ private fun ControlsTab(
     context: Context,
     mode: String,
     bgRunning: Boolean,
+    bgQuota: JSONObject,
+    bgNotice: String?,
     overlayVisible: Boolean,
     isRecording: Boolean,
     onResult: (String) -> Unit,
@@ -409,6 +437,32 @@ private fun ControlsTab(
     val scope = rememberCoroutineScope()
     var flashlightOn by remember { mutableStateOf(false) }
 
+    val bgEnabled = bgQuota.optBoolean("enabled", false)
+    val bgUnlocked = bgQuota.optBoolean("isUnlocked", false)
+    val adsDone = bgQuota.optInt("adsCompletedCount", 0)
+    val adsReq = bgQuota.optInt("requiredAds", BackgroundAssistantQuotaManager.REQUIRED_ADS)
+    val adsRem = bgQuota.optInt("adsRemaining", adsReq)
+    val unlockRemMs = bgQuota.optLong("unlockRemainingMs", 0L)
+    val normalRemMs = bgQuota.optLong("normalRemainingMs", BackgroundAssistantQuotaManager.MODE_DAILY_LIMIT_MS)
+    val badmashRemMs = bgQuota.optLong("badmashRemainingMs", BackgroundAssistantQuotaManager.MODE_DAILY_LIMIT_MS)
+    val normalLimitHit = bgQuota.optBoolean("normalLimitReached", false)
+    val badmashLimitHit = bgQuota.optBoolean("badmashLimitReached", false)
+    val nextResetMs = bgQuota.optLong("nextResetInMs", 0L)
+
+    fun fmtMinSec(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return String.format(Locale.getDefault(), "%02d:%02d", m, s)
+    }
+
+    fun fmtHrMin(ms: Long): String {
+        val totalMin = ((ms + 59_999L) / 60_000L).coerceAtLeast(0L)
+        val h = totalMin / 60L
+        val m = totalMin % 60L
+        return if (h > 0L) "${h}h ${String.format(Locale.getDefault(), "%02d", m)}m" else "${m}m"
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -417,36 +471,97 @@ private fun ControlsTab(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = CosmicPalette.CardNavy),
-                border = BorderStroke(1.dp, CosmicPalette.BorderSubtle)
+                border = BorderStroke(1.dp, if (bgUnlocked && bgEnabled) CosmicPalette.EmeraldOk.copy(alpha = 0.5f) else CosmicPalette.BorderSubtle)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Background Assistant & Overlay", style = MaterialTheme.typography.titleMedium)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Persistent Background Assistant", color = CosmicPalette.TextPrimary)
+                            Text("BACKGROUND ASSISTANT", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Notification bar stays visible with an immediate STOP button.",
+                                text = when {
+                                    !bgUnlocked -> "Locked • $adsRem more rewarded ad${if (adsRem == 1) "" else "s"} required"
+                                    bgEnabled && bgRunning -> "Active • Unlock expires in ${fmtHrMin(unlockRemMs)}"
+                                    bgEnabled -> "Enabled • Ready (expires in ${fmtHrMin(unlockRemMs)})"
+                                    else -> "Unlocked • Turned OFF (${fmtHrMin(unlockRemMs)} left)"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = CosmicPalette.TextMuted
+                                color = if (bgUnlocked) CosmicPalette.EmeraldOk else CosmicPalette.AmberBadmash
                             )
                         }
                         Switch(
-                            checked = bgRunning,
+                            checked = bgEnabled && bgUnlocked,
                             onCheckedChange = { checked ->
                                 if (checked) {
-                                    BackgroundAssistantService.start(context, mode = mode, showOverlay = true)
-                                    onResult("Background Assistant started with notification STOP control.")
+                                    val res = BackgroundAssistantService.start(context, mode = mode, showOverlay = true)
+                                    onResult(res.message)
                                 } else {
                                     BackgroundAssistantService.stopAll(context)
-                                    onResult("Background Assistant stopped.")
+                                    onResult("Background Assistant turned OFF.")
                                 }
                             }
                         )
                     }
+
+                    if (!bgUnlocked) {
+                        LinearProgressIndicator(
+                            progress = { (adsDone.toFloat() / adsReq.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = CosmicPalette.AmberBadmash
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Ads completed: $adsDone/$adsReq ($adsRem left)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CosmicPalette.TextMuted
+                            )
+                            Button(
+                                onClick = {
+                                    UnityAdsManager.requestOrShowRewarded("bg_assistant_unlock")
+                                    onResult("Loading rewarded ad ($adsRem remaining for 24h unlock)...")
+                                }
+                            ) {
+                                Text("Watch Rewarded Ad")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = CosmicPalette.BorderSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("Normal Mode (\"COSMIC\")", style = MaterialTheme.typography.labelMedium, color = CosmicPalette.CyanAccent, fontWeight = FontWeight.Bold)
+                            Text("${fmtMinSec(normalRemMs)} / 30:00", style = MaterialTheme.typography.bodyMedium, color = if (normalLimitHit) CosmicPalette.DangerRed else CosmicPalette.TextPrimary)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Badmash Mode (\"COSMIC BADMASH\")", style = MaterialTheme.typography.labelMedium, color = CosmicPalette.AmberBadmash, fontWeight = FontWeight.Bold)
+                            Text("${fmtMinSec(badmashRemMs)} / 30:00", style = MaterialTheme.typography.bodyMedium, color = if (badmashLimitHit) CosmicPalette.DangerRed else CosmicPalette.TextPrimary)
+                        }
+                    }
+                    Text(
+                        "Next daily usage reset in: ${fmtHrMin(nextResetMs)} • Idle & foreground time are never counted.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CosmicPalette.TextMuted
+                    )
+                    if (normalLimitHit) {
+                        Text(BackgroundAssistantQuotaManager.LIMIT_MSG_NORMAL, style = MaterialTheme.typography.labelMedium, color = CosmicPalette.DangerRed)
+                    }
+                    if (badmashLimitHit) {
+                        Text(BackgroundAssistantQuotaManager.LIMIT_MSG_BADMASH, style = MaterialTheme.typography.labelMedium, color = CosmicPalette.DangerRed)
+                    }
+                    if (!bgNotice.isNullOrBlank()) {
+                        Text(bgNotice, style = MaterialTheme.typography.labelMedium, color = CosmicPalette.CyanAccent)
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -466,7 +581,8 @@ private fun ControlsTab(
                                 if (!PermissionManager.isOverlayPermissionGranted(context)) {
                                     PermissionManager.openOverlaySettings(context)
                                 } else {
-                                    BackgroundAssistantService.start(context, mode = mode, showOverlay = true)
+                                    val res = BackgroundAssistantService.start(context, mode = mode, showOverlay = true)
+                                    onResult(res.message)
                                 }
                             }
                         ) {
@@ -661,6 +777,15 @@ private fun PermissionsTab(
                 granted = snapshot.callPhoneGranted,
                 actionLabel = if (snapshot.callPhoneGranted) "Granted" else "Allow",
                 onAction = { onRequestRuntimePerm(Manifest.permission.CALL_PHONE) }
+            )
+        }
+        item {
+            PermissionRowCard(
+                title = "Calendar Access (Meetings & Briefings)",
+                disclosure = "Reads upcoming events on-device when you ask COSMIC about your calendar or daily brief.",
+                granted = snapshot.calendarGranted,
+                actionLabel = if (snapshot.calendarGranted) "Granted" else "Allow",
+                onAction = { onRequestRuntimePerm(Manifest.permission.READ_CALENDAR) }
             )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
