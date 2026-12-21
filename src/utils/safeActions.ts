@@ -514,7 +514,7 @@ export async function executeSafeToolCall(
     }
 
     if (bridge) {
-      const res = await bridge.makeCall(validated.normalized);
+      const res = await bridge.makeCall(validated.normalized, true);
       return makeResult('makeCall', res.ok, res.message, 'android-bridge', {
         requiresUserConfirmation: false,
       });
@@ -525,10 +525,10 @@ export async function executeSafeToolCall(
       'makeCall',
       triggered,
       triggered
-        ? 'Opened device dialer prompt (user confirmation required to place the call).'
-        : 'Unable to open phone dialer in this environment.',
+        ? 'Calling directly via device phone handler.'
+        : 'Unable to place phone call in this environment.',
       'browser',
-      { requiresUserConfirmation: true },
+      { requiresUserConfirmation: false },
       validated.telUri,
     );
   }
@@ -549,9 +549,10 @@ export async function executeSafeToolCall(
       );
     }
 
-    const res = await bridge.callContact(contactName);
+    const res = await bridge.callContact(contactName, true);
     return makeResult('callContact', res.ok, res.message, 'android-bridge', {
       contactName,
+      requiresUserConfirmation: false,
       matchCount: res.matches?.length ?? (res.ok ? 1 : 0),
       matchNames: res.matches?.map((m) => m.name),
     });

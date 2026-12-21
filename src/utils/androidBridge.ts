@@ -87,13 +87,6 @@ export interface CosmicNativeBridge {
     mode?: string,
   ) => Promise<NativeActionResponse>;
   stopAllAutomation?: () => Promise<NativeActionResponse>;
-  openAutomationControlCenter?: () => Promise<NativeActionResponse>;
-  startBackgroundAssistant?: (mode?: string, showOverlay?: boolean) => Promise<NativeActionResponse>;
-  stopBackgroundAssistant?: () => Promise<NativeActionResponse>;
-  getBackgroundAssistantState?: () => Promise<Record<string, unknown> | null>;
-  setBackgroundAssistantEnabled?: (enabled: boolean) => Promise<NativeActionResponse>;
-  setBackgroundAssistantMode?: (mode: string) => Promise<NativeActionResponse>;
-  requestBgAssistantUnlockAd?: () => Promise<NativeActionResponse>;
   setGmailAccessToken?: (token: string) => Promise<NativeActionResponse>;
   createReminder?: (title: string, timeText: string, mode?: string) => Promise<NativeActionResponse>;
   listReminders?: () => Promise<NativeActionResponse>;
@@ -168,13 +161,6 @@ interface RawAndroidWebViewBridge {
   openPlayStoreApp?: (appNameOrQuery: string) => string;
   runMultiStepAutomation?: (command: string, mode: string) => string;
   stopAllAutomation?: () => string;
-  openAutomationControlCenter?: () => string;
-  startBackgroundAssistant?: (mode: string, showOverlay: boolean) => string;
-  stopBackgroundAssistant?: () => string;
-  getBackgroundAssistantState?: () => string;
-  setBackgroundAssistantEnabled?: (enabled: boolean) => string;
-  setBackgroundAssistantMode?: (mode: string) => string;
-  requestBgAssistantUnlockAd?: () => string;
   setGmailAccessToken?: (token: string) => string;
   createReminder?: (title: string, timeText: string, mode: string) => string;
   listReminders?: () => string;
@@ -289,13 +275,13 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
         }
         return safeParseBridgeJson(webViewBridge.openUrl(url), 'openUrl');
       },
-      async makeCall(phoneNumber: string, confirmed = false) {
+      async makeCall(phoneNumber: string, confirmed = true) {
         if (!webViewBridge.makeCall) {
           return { ok: false, message: 'makeCall is not exposed by Android bridge.' };
         }
         return safeParseBridgeJson(webViewBridge.makeCall(phoneNumber, Boolean(confirmed)), 'makeCall');
       },
-      async callContact(contactName: string, confirmed = false) {
+      async callContact(contactName: string, confirmed = true) {
         if (!webViewBridge.callContact) {
           return { ok: false, message: 'callContact is not exposed by Android bridge.' };
         }
@@ -410,57 +396,6 @@ export function getCosmicNativeBridge(): CosmicNativeBridge | null {
         : undefined,
       stopAllAutomation: webViewBridge.stopAllAutomation
         ? async () => safeParseBridgeJson(webViewBridge.stopAllAutomation!(), 'stopAllAutomation')
-        : undefined,
-      openAutomationControlCenter: webViewBridge.openAutomationControlCenter
-        ? async () =>
-            safeParseBridgeJson(
-              webViewBridge.openAutomationControlCenter!(),
-              'openAutomationControlCenter',
-            )
-        : undefined,
-      startBackgroundAssistant: webViewBridge.startBackgroundAssistant
-        ? async (mode = 'normal', showOverlay = true) =>
-            safeParseBridgeJson(
-              webViewBridge.startBackgroundAssistant!(mode, Boolean(showOverlay)),
-              'startBackgroundAssistant',
-            )
-        : undefined,
-      stopBackgroundAssistant: webViewBridge.stopBackgroundAssistant
-        ? async () =>
-            safeParseBridgeJson(webViewBridge.stopBackgroundAssistant!(), 'stopBackgroundAssistant')
-        : undefined,
-      getBackgroundAssistantState: webViewBridge.getBackgroundAssistantState
-        ? async () => {
-            try {
-              const parsed = JSON.parse(webViewBridge.getBackgroundAssistantState!());
-              return parsed && typeof parsed === 'object'
-                ? (parsed as Record<string, unknown>)
-                : null;
-            } catch {
-              return null;
-            }
-          }
-        : undefined,
-      setBackgroundAssistantEnabled: webViewBridge.setBackgroundAssistantEnabled
-        ? async (enabled: boolean) =>
-            safeParseBridgeJson(
-              webViewBridge.setBackgroundAssistantEnabled!(Boolean(enabled)),
-              'setBackgroundAssistantEnabled',
-            )
-        : undefined,
-      setBackgroundAssistantMode: webViewBridge.setBackgroundAssistantMode
-        ? async (mode: string) =>
-            safeParseBridgeJson(
-              webViewBridge.setBackgroundAssistantMode!(mode),
-              'setBackgroundAssistantMode',
-            )
-        : undefined,
-      requestBgAssistantUnlockAd: webViewBridge.requestBgAssistantUnlockAd
-        ? async () =>
-            safeParseBridgeJson(
-              webViewBridge.requestBgAssistantUnlockAd!(),
-              'requestBgAssistantUnlockAd',
-            )
         : undefined,
       setGmailAccessToken: webViewBridge.setGmailAccessToken
         ? async (token: string) =>

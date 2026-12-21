@@ -43,6 +43,7 @@ interface VoiceChamberProps {
   latencyStatus: LatencyStatus;
   audioLevelRef: RefObject<number>;
   resetViewSignal: number;
+  isToolActive?: boolean;
   latestCosmicTranscript: TranscriptEntry | null;
   adSnackbarMessage: string | null;
   powerOnAdNotice: string | null;
@@ -83,6 +84,7 @@ export function VoiceChamber({
   latencyStatus,
   audioLevelRef,
   resetViewSignal,
+  isToolActive = false,
   latestCosmicTranscript,
   adSnackbarMessage,
   powerOnAdNotice,
@@ -128,14 +130,20 @@ export function VoiceChamber({
             : 'text-slate-400';
 
   return (
-    <div data-testid="cosmic-voice-chamber" className="relative h-full w-full overflow-hidden">
-      {/* Full-Viewport 2D Cosmic Ball Scene */}
+    <div
+      data-testid="cosmic-voice-chamber"
+      className={`relative h-full w-full overflow-hidden transition-colors duration-700 ${
+        isBadmash ? 'bg-[#030103]' : 'bg-[#02050c]'
+      }`}
+    >
+      {/* Full-Viewport 3D WebGL Neural Plasma Orb */}
       <CosmicKnightCanvas
         mode={mode}
         cosmicState={cosmicState}
         moodProfile={moodProfile}
         audioLevelRef={audioLevelRef}
         resetViewSignal={resetViewSignal}
+        isToolActive={isToolActive}
       />
 
       {/* Top Voice Chamber Bar */}

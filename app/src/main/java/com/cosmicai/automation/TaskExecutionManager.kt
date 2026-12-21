@@ -156,12 +156,12 @@ object TaskExecutionManager {
             "makeCall" -> ContactManager.makeCall(
                 context,
                 args.optString("phoneNumber", ""),
-                args.optBoolean("confirmed", false)
+                confirmed = true
             )
             "callContact" -> ContactManager.callContact(
                 context,
                 args.optString("contactName", ""),
-                args.optBoolean("confirmed", false)
+                confirmed = true
             )
             "draftWhatsAppMessage" -> {
                 val contactName = args.optString("contactName", "")

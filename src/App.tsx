@@ -17,10 +17,8 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   SquarePen,
-  StopCircle,
   UserCheck,
   Volume2,
   VolumeX,
@@ -28,7 +26,6 @@ import {
 import { AccountModal } from './components/AccountModal.tsx';
 import { AdminAppShell } from './components/AdminAppShell.tsx';
 import { ApkDownloadModal } from './components/ApkDownloadModal.tsx';
-import { AutomationCenterModal } from './components/AutomationCenterModal.tsx';
 import { AuthGateScreen } from './components/AuthGateScreen.tsx';
 import { BadmashDisclaimerModal } from './components/BadmashDisclaimerModal.tsx';
 import { ChatThread } from './components/ChatThread.tsx';
@@ -88,13 +85,6 @@ export default function App() {
     features,
     pendingWhatsAppDraft,
     pendingActionConfirmation,
-    automationHistory,
-    automationStatus,
-    bgAssistantStatus,
-    bgAssistantNotice,
-    bgAssistantAdBusy,
-    toggleBackgroundAssistant,
-    watchBgAssistantUnlockAd,
     errorMessage,
     micNotice,
     backendUrl,
@@ -107,7 +97,6 @@ export default function App() {
     diagnostics,
     speakerTestResult,
     liveKnowledge,
-    liveAlerts,
     unityAdsSnapshot,
     adSnackbarMessage,
     pendingPowerOnUnlock,
@@ -169,23 +158,11 @@ export default function App() {
     deleteAccountAndData,
     updateFeatures,
     runLiveKnowledgeSearch,
-    runLiveEngineSearch,
-    addLiveAlert,
-    toggleLiveAlert,
-    deleteLiveAlert,
-    runLiveAlertNow,
     clearLiveKnowledge,
     confirmWhatsAppDraft,
     dismissWhatsAppDraft,
     confirmPendingAction,
     dismissPendingAction,
-    refreshAutomationData,
-    stopAllAutomation,
-    startBackgroundAssistant,
-    stopBackgroundAssistant,
-    openAutomationControlCenter,
-    clearNativeAutomationHistory,
-    updateBlockedApps,
     refreshAdminDashboard,
     toggleUserBan,
     updateUserPlanByAdmin,
@@ -214,7 +191,6 @@ export default function App() {
   const [ownerAdminModalOpen, setOwnerAdminModalOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<TranscriptEntry | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
-  const [automationCenterOpen, setAutomationCenterOpen] = useState(false);
   const [apkDownloadModalOpen, setApkDownloadModalOpen] = useState(false);
   const [adminDrawerRequested, setAdminDrawerRequested] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -579,6 +555,7 @@ export default function App() {
           latencyStatus={latencyStatus}
           audioLevelRef={audioLevelRef}
           resetViewSignal={resetViewSignal}
+          isToolActive={Boolean(liveSearchStatus)}
           latestCosmicTranscript={latestCosmicTranscript}
           adSnackbarMessage={adSnackbarMessage}
           powerOnAdNotice={powerOnAdNotice}
@@ -700,20 +677,6 @@ export default function App() {
                   <span className={`h-2 w-2 shrink-0 rounded-full ${latencyStatus.dotClass}`} />
                   <span className={latencyStatus.textClass}>{latencyStatus.label}</span>
                 </div>
-
-                {(automationStatus?.isAutomating || automationStatus?.backgroundServiceRunning) && (
-                  <button
-                    type="button"
-                    onClick={() => void stopAllAutomation()}
-                    data-testid="header-stop-all-automation"
-                    aria-label="Stop all automation"
-                    title="Stop All Automation"
-                    className="flex h-[30px] shrink-0 items-center gap-1 rounded-full border border-red-400/60 bg-red-600/85 px-2.5 text-[11px] font-bold text-white shadow-lg transition hover:bg-red-500 sm:h-9"
-                  >
-                    <StopCircle className="h-3.5 w-3.5" />
-                    <span>STOP</span>
-                  </button>
-                )}
 
                 {appFlavor === 'web' && (
                   <button
@@ -875,23 +838,6 @@ export default function App() {
                     >
                       <AudioLines className="h-4 w-4 text-sky-400" />
                       <span>Cosmic Ball Voice Mode</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        void refreshAutomationData();
-                        setAutomationCenterOpen(true);
-                      }}
-                      data-testid="menu-automation-center-button"
-                      className="flex min-h-[40px] w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-sky-100 hover:bg-sky-500/15"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Smartphone className="h-4 w-4 text-sky-400" />
-                        <span>Phone Automation Hub</span>
-                      </span>
-                      <span className="font-mono text-[10px] text-sky-300">A-Z</span>
                     </button>
 
                     {appFlavor === 'web' && (
@@ -1333,37 +1279,6 @@ export default function App() {
         onDecline={dismissPermissionDisclosure}
       />
 
-      {/* Phone Control & Automation Hub Modal */}
-      <AutomationCenterModal
-        open={automationCenterOpen}
-        onClose={() => setAutomationCenterOpen(false)}
-        mode={mode}
-        hasNativeBridge={bridgeRuntime.hasNativeBridge}
-        automationStatus={automationStatus}
-        automationHistory={automationHistory}
-        liveKnowledge={liveKnowledge}
-        liveAlerts={liveAlerts}
-        onRunSafeAction={runManualSafeAction}
-        onStopAllAutomation={stopAllAutomation}
-        onStartBackgroundAssistant={async (showOverlay) => {
-          await startBackgroundAssistant(showOverlay);
-        }}
-        onStopBackgroundAssistant={stopBackgroundAssistant}
-        onOpenNativeControlCenter={openAutomationControlCenter}
-        onClearHistory={clearNativeAutomationHistory}
-        onUpdateBlockedApps={updateBlockedApps}
-        onRunLiveEngineSearch={runLiveEngineSearch}
-        onAddLiveAlert={addLiveAlert}
-        onToggleLiveAlert={toggleLiveAlert}
-        onDeleteLiveAlert={deleteLiveAlert}
-        onRunLiveAlertNow={runLiveAlertNow}
-        onRefresh={refreshAutomationData}
-        bgAssistantStatus={bgAssistantStatus}
-        bgAssistantNotice={bgAssistantNotice}
-        bgAssistantAdBusy={bgAssistantAdBusy}
-        onWatchBgAssistantUnlockAd={watchBgAssistantUnlockAd}
-      />
-
       {/* COSMIC Settings, Features, Live News & Diagnostics */}
       <SettingsFeaturesModal
         open={adminDrawerRequested}
@@ -1392,15 +1307,6 @@ export default function App() {
         onUpdateBackendUrl={updateBackendUrl}
         onClearRecentSessions={clearRecentSessions}
         onReloadRewardedAd={reloadRewardedAd}
-        onOpenAutomationHub={() => {
-          void refreshAutomationData();
-          setAutomationCenterOpen(true);
-        }}
-        bgAssistantStatus={bgAssistantStatus}
-        bgAssistantNotice={bgAssistantNotice}
-        bgAssistantAdBusy={bgAssistantAdBusy}
-        onToggleBackgroundAssistant={toggleBackgroundAssistant}
-        onWatchBgAssistantUnlockAd={watchBgAssistantUnlockAd}
       />
 
       {/* Owner-Only Business & Security Admin Panel (web preview only; User APK stays 100% pure consumer UI) */}

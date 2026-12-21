@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
 import type { CosmicMode, CosmicState } from '../types/cosmic.ts';
 import type { MoodVisualProfile } from '../utils/responseMood.ts';
 
@@ -8,141 +9,290 @@ interface CosmicKnightCanvasProps {
   moodProfile?: MoodVisualProfile;
   audioLevelRef: React.MutableRefObject<number>;
   resetViewSignal: number;
-}
-
-type Rgb = readonly [number, number, number];
-
-interface EnergyPalette {
-  coreCenter: Rgb;
-  coreInner: Rgb;
-  coreMid: Rgb;
-  coreDeep: Rgb;
-  wavePrimary: Rgb;
-  waveSecondary: Rgb;
-  ringPrimary: Rgb;
-  ringAccent: Rgb;
-  particleBright: Rgb;
-  particleDeep: Rgb;
-  aura: Rgb;
-  backdrop: Rgb;
-}
-
-// Mandatory mode color themes:
-// Normal Mode = BLUE, Badmash Mode = RED
-const BLUE_PALETTE: EnergyPalette = {
-  coreCenter: [224, 249, 255],
-  coreInner: [56, 189, 248],
-  coreMid: [18, 118, 246],
-  coreDeep: [8, 36, 108],
-  wavePrimary: [103, 232, 249],
-  waveSecondary: [59, 130, 246],
-  ringPrimary: [125, 211, 252],
-  ringAccent: [34, 211, 238],
-  particleBright: [190, 238, 255],
-  particleDeep: [56, 189, 248],
-  aura: [14, 165, 233],
-  backdrop: [6, 20, 48],
-};
-
-const RED_PALETTE: EnergyPalette = {
-  coreCenter: [255, 230, 212],
-  coreInner: [255, 68, 44],
-  coreMid: [220, 26, 38],
-  coreDeep: [96, 8, 18],
-  wavePrimary: [255, 118, 52],
-  waveSecondary: [239, 32, 56],
-  ringPrimary: [255, 86, 82],
-  ringAccent: [251, 146, 60],
-  particleBright: [255, 152, 132],
-  particleDeep: [185, 28, 28],
-  aura: [225, 29, 44],
-  backdrop: [44, 8, 14],
-};
-
-const ERROR_ACCENT: Rgb = [255, 72, 66];
-const ERROR_FLASH: Rgb = [255, 178, 72];
-
-interface Particle {
-  angle: number;
-  baseOrbit: number;
-  orbitOffset: number;
-  speed: number;
-  phase: number;
-  size: number;
-  brightMix: number;
-  layer: 0 | 1; // 0 = inner orbiting spark, 1 = outer floating mote
-  driftAmp: number;
-  alpha: number;
-  pullProgress: number;
-}
-
-interface RippleWave {
-  active: boolean;
-  progress: number;
-  speed: number;
-  strength: number;
-  thickness: number;
+  isToolActive?: boolean;
 }
 
 const TAU = Math.PI * 2;
-const WAVE_SEGMENTS = 72;
-const MAX_RIPPLES = 6;
-const TICK_COUNT = 48;
 
 function damp(current: number, target: number, lambda: number, dt: number): number {
   return current + (target - current) * (1 - Math.exp(-lambda * dt));
 }
 
-function lerpNum(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
+function createRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
 }
 
-function rgba(r: number, g: number, b: number, a: number): string {
-  return `rgba(${r | 0},${g | 0},${b | 0},${a.toFixed(3)})`;
+function createSoftGlowTexture(size = 128): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const half = size * 0.5;
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+    grad.addColorStop(0.18, 'rgba(255,255,255,0.68)');
+    grad.addColorStop(0.42, 'rgba(255,255,255,0.22)');
+    grad.addColorStop(0.72, 'rgba(255,255,255,0.05)');
+    grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
-function mixRgb(a: Rgb, b: Rgb, t: number, out: [number, number, number]): void {
-  out[0] = a[0] + (b[0] - a[0]) * t;
-  out[1] = a[1] + (b[1] - a[1]) * t;
-  out[2] = a[2] + (b[2] - a[2]) * t;
-}
+const NOISE_GLSL = /* glsl */ `
+  vec3 hash33(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+  }
 
-function createParticlePool(count: number): Particle[] {
-  const pool: Particle[] = new Array(count);
+  float trigNoise(vec3 p, float t) {
+    float n = 0.0;
+    n += sin(p.x * 2.1 + t * 0.85) * cos(p.y * 1.9 - t * 0.62) * sin(p.z * 2.3 + t * 0.71);
+    n += 0.52 * sin(p.y * 3.7 + p.z * 2.9 - t * 1.15);
+    n += 0.34 * cos(p.x * 4.5 - p.z * 3.8 + t * 1.42);
+    n += 0.21 * sin(p.x * 6.4 + p.y * 5.9 + p.z * 5.1 - t * 1.95);
+    return n * 0.55;
+  }
+
+  vec3 deformMembrane(vec3 dir, float t, float amp, float freq, float lobeBoost, float glitch) {
+    vec3 p = dir * freq;
+    float d1 = trigNoise(p, t);
+    float d2 = trigNoise(p * 1.75 + vec3(2.1, -1.7, 3.4), t * 1.35 + 1.9);
+    float lobe = sin(dir.x * 4.0 + t * 1.8) * sin(dir.y * 4.0 - t * 1.5) * cos(dir.z * 3.5 + t * 1.3);
+    float r = 1.0 + amp * (d1 * 0.68 + d2 * 0.32) + lobeBoost * lobe;
+    vec3 outPos = dir * r;
+    if (glitch > 0.001) {
+      float band = step(0.68, sin(dir.y * 18.0 + t * 24.0));
+      outPos.x += glitch * band * sin(t * 53.0 + dir.y * 30.0) * 0.22;
+      outPos.z += glitch * cos(t * 37.0 + dir.x * 16.0) * 0.1;
+    }
+    return outPos;
+  }
+`;
+
+// Palette uniforms helper: colorMix 0 = Normal BLUE, 1 = Badmash RED
+const PALETTE_GLSL = /* glsl */ `
+  vec3 paletteDeep(float redMix) {
+    return mix(vec3(0.02, 0.19, 0.68), vec3(0.58, 0.025, 0.045), redMix);
+  }
+  vec3 paletteMid(float redMix) {
+    return mix(vec3(0.07, 0.58, 1.0), vec3(0.95, 0.14, 0.08), redMix);
+  }
+  vec3 paletteHot(float redMix) {
+    return mix(vec3(0.36, 0.88, 1.0), vec3(1.0, 0.56, 0.12), redMix);
+  }
+  vec3 paletteCore(float redMix) {
+    return mix(vec3(0.90, 0.99, 1.0), vec3(1.0, 0.94, 0.72), redMix);
+  }
+`;
+
+function buildMembraneGeometry(count: number): THREE.BufferGeometry {
+  const rng = createRng(133791);
+  const positions = new Float32Array(count * 3);
+  const directions = new Float32Array(count * 3);
+  const seeds = new Float32Array(count * 4); // x: shell offset, y: size, z: phase, w: layer type
+  const golden = Math.PI * (3 - Math.sqrt(5));
+
   for (let i = 0; i < count; i++) {
-    const seed = (i * 0.61803398875) % 1;
-    const seed2 = ((i * 1.32471795724) % 1);
-    const seed3 = ((i * 0.75487766625) % 1);
-    const isInner = i < Math.floor(count * 0.42);
-    pool[i] = {
-      angle: seed * TAU,
-      baseOrbit: isInner ? 1.08 + seed2 * 0.48 : 1.52 + seed2 * 1.02,
-      orbitOffset: 0,
-      speed: (isInner ? 0.36 + seed3 * 0.42 : 0.12 + seed3 * 0.22) * (i % 2 === 0 ? 1 : -1),
-      phase: seed3 * TAU,
-      size: isInner ? 1.6 + seed * 2.1 : 1.2 + seed2 * 2.6,
-      brightMix: 0.25 + seed3 * 0.75,
-      layer: isInner ? 0 : 1,
-      driftAmp: isInner ? 0.08 + seed * 0.1 : 0.14 + seed2 * 0.18,
-      alpha: isInner ? 0.55 + seed3 * 0.4 : 0.32 + seed * 0.48,
-      pullProgress: seed2,
-    };
+    const t = i / Math.max(1, count - 1);
+    const y = 1 - t * 2;
+    const radiusAtY = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = golden * i + (rng() - 0.5) * 0.18;
+
+    const dx = Math.cos(theta) * radiusAtY;
+    const dy = y;
+    const dz = Math.sin(theta) * radiusAtY;
+
+    const layerRoll = rng();
+    // Cluster densely right around the outer membrane shell (0.93..1.03) with a faint inner haze
+    const shell =
+      layerRoll < 0.72
+        ? 0.94 + Math.pow(rng(), 0.7) * 0.09
+        : layerRoll < 0.91
+          ? 0.76 + rng() * 0.18
+          : 1.02 + Math.pow(rng(), 1.8) * 0.24;
+
+    const pIdx = i * 3;
+    directions[pIdx] = dx;
+    directions[pIdx + 1] = dy;
+    directions[pIdx + 2] = dz;
+
+    positions[pIdx] = dx * shell;
+    positions[pIdx + 1] = dy * shell;
+    positions[pIdx + 2] = dz * shell;
+
+    const sIdx = i * 4;
+    seeds[sIdx] = shell;
+    seeds[sIdx + 1] = layerRoll > 0.91 ? 0.55 + rng() * 0.85 : 0.65 + rng() * 1.1;
+    seeds[sIdx + 2] = rng() * TAU;
+    seeds[sIdx + 3] = layerRoll;
   }
-  return pool;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aDir', new THREE.BufferAttribute(directions, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 4));
+  return geo;
 }
 
-function createRipples(): RippleWave[] {
-  const list: RippleWave[] = new Array(MAX_RIPPLES);
-  for (let i = 0; i < MAX_RIPPLES; i++) {
-    list[i] = {
-      active: false,
-      progress: 0,
-      speed: 0.7,
-      strength: 0,
-      thickness: 2,
-    };
+function buildNeuralGraph(nodeCount: number): {
+  nodeGeo: THREE.BufferGeometry;
+  lineGeo: THREE.BufferGeometry;
+} {
+  const rng = createRng(902107);
+  const nodes: THREE.Vector3[] = [];
+  const nodeSeeds: number[] = [];
+
+  for (let i = 0; i < nodeCount; i++) {
+    // Organic dense clustering inside membrane so veins/capillaries look alive
+    const u = rng();
+    const v = rng();
+    const theta = u * TAU;
+    const phi = Math.acos(2 * v - 1);
+    const radialBias = i < nodeCount * 0.28 ? 0.14 + rng() * 0.34 : 0.36 + Math.pow(rng(), 0.72) * 0.5;
+    const x = radialBias * Math.sin(phi) * Math.cos(theta);
+    const y = radialBias * Math.cos(phi);
+    const z = radialBias * Math.sin(phi) * Math.sin(theta);
+    nodes.push(new THREE.Vector3(x, y, z));
+    nodeSeeds.push(rng());
   }
-  return list;
+
+  // Node points geometry
+  const nodePos = new Float32Array(nodeCount * 3);
+  const nodeAttr = new Float32Array(nodeCount * 3); // phase, size, radialFactor
+  for (let i = 0; i < nodeCount; i++) {
+    const p = nodes[i];
+    nodePos[i * 3] = p.x;
+    nodePos[i * 3 + 1] = p.y;
+    nodePos[i * 3 + 2] = p.z;
+    nodeAttr[i * 3] = nodeSeeds[i] * TAU;
+    nodeAttr[i * 3 + 1] = 0.7 + rng() * 1.45;
+    nodeAttr[i * 3 + 2] = p.length();
+  }
+
+  const nodeGeo = new THREE.BufferGeometry();
+  nodeGeo.setAttribute('position', new THREE.BufferAttribute(nodePos, 3));
+  nodeGeo.setAttribute('aNode', new THREE.BufferAttribute(nodeAttr, 3));
+
+  // Connect nearest neighbors with subtle curved mid-segments for vein/synapse look
+  const lineVerts: number[] = [];
+  const lineMeta: number[] = []; // progress 0..1, edgeSeed, radialBias
+  const seen = new Set<string>();
+  const subdivisions = 3;
+
+  for (let i = 0; i < nodeCount; i++) {
+    const dists: Array<{ j: number; d: number }> = [];
+    for (let j = 0; j < nodeCount; j++) {
+      if (i === j) continue;
+      const d = nodes[i].distanceTo(nodes[j]);
+      if (d < 0.48) dists.push({ j, d });
+    }
+    dists.sort((a, b) => a.d - b.d);
+    const maxLinks = i < nodeCount * 0.25 ? 4 : 3;
+    for (let k = 0; k < Math.min(maxLinks, dists.length); k++) {
+      const j = dists[k].j;
+      const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const a = nodes[i];
+      const b = nodes[j];
+      const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+      // Bend slightly outward/sideways like organic neural capillaries
+      const offset = new THREE.Vector3(rng() - 0.5, rng() - 0.5, rng() - 0.5)
+        .normalize()
+        .multiplyScalar(0.03 + rng() * 0.06);
+      mid.add(offset);
+
+      const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+      const pts = curve.getPoints(subdivisions);
+      const edgeSeed = rng();
+
+      for (let s = 0; s < subdivisions; s++) {
+        const p0 = pts[s];
+        const p1 = pts[s + 1];
+        const t0 = s / subdivisions;
+        const t1 = (s + 1) / subdivisions;
+        lineVerts.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
+        lineMeta.push(t0, edgeSeed, p0.length(), t1, edgeSeed, p1.length());
+      }
+    }
+  }
+
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lineVerts, 3));
+  lineGeo.setAttribute('aMeta', new THREE.Float32BufferAttribute(lineMeta, 3));
+
+  return { nodeGeo, lineGeo };
+}
+
+function buildOrbitalRingGeometry(
+  count: number,
+  radius: number,
+  tubeSpread: number,
+  seed: number,
+): THREE.BufferGeometry {
+  const rng = createRng(seed);
+  const positions = new Float32Array(count * 3);
+  const meta = new Float32Array(count * 3); // angle, spread, size
+
+  for (let i = 0; i < count; i++) {
+    const angle = rng() * TAU;
+    const radialJitter = (rng() + rng() - 1) * tubeSpread;
+    const yJitter = (rng() + rng() - 1) * tubeSpread * 0.65;
+    const r = radius + radialJitter;
+
+    positions[i * 3] = Math.cos(angle) * r;
+    positions[i * 3 + 1] = yJitter;
+    positions[i * 3 + 2] = Math.sin(angle) * r;
+
+    meta[i * 3] = angle;
+    meta[i * 3 + 1] = rng();
+    meta[i * 3 + 2] = 0.6 + rng() * 1.4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aRing', new THREE.BufferAttribute(meta, 3));
+  return geo;
+}
+
+function buildAmbientSporesGeometry(count: number): THREE.BufferGeometry {
+  const rng = createRng(554433);
+  const positions = new Float32Array(count * 3);
+  const meta = new Float32Array(count * 4); // dirX/phase, speed, radius, size
+
+  for (let i = 0; i < count; i++) {
+    const u = rng();
+    const v = rng();
+    const theta = u * TAU;
+    const phi = Math.acos(2 * v - 1);
+    const radius = 0.96 + Math.pow(rng(), 0.7) * 0.95;
+
+    positions[i * 3] = Math.sin(phi) * Math.cos(theta);
+    positions[i * 3 + 1] = Math.cos(phi);
+    positions[i * 3 + 2] = Math.sin(phi) * Math.sin(theta);
+
+    meta[i * 4] = rng() * TAU;
+    meta[i * 4 + 1] = 0.35 + rng() * 0.9;
+    meta[i * 4 + 2] = radius;
+    meta[i * 4 + 3] = 0.55 + rng() * 1.25;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aSpore', new THREE.BufferAttribute(meta, 4));
+  return geo;
 }
 
 export function CosmicKnightCanvas({
@@ -150,789 +300,836 @@ export function CosmicKnightCanvas({
   cosmicState,
   audioLevelRef,
   resetViewSignal,
+  isToolActive = false,
 }: CosmicKnightCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const modeRef = useRef<CosmicMode>(mode);
   const stateRef = useRef<CosmicState>(cosmicState);
-  const parallaxTargetRef = useRef({ x: 0, y: 0 });
-  const spinBiasRef = useRef(0);
+  const toolActiveRef = useRef<boolean>(isToolActive);
+  const prevStateRef = useRef<CosmicState>(cosmicState);
+  const wakeFlashRef = useRef<number>(0);
+  const doneFlashRef = useRef<number>(0);
+  const connectElapsedRef = useRef<number>(0);
+  const targetRotRef = useRef({ x: 0, y: 0 });
+  const dragRef = useRef({ active: false, lastX: 0, lastY: 0 });
 
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
 
   useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = cosmicState;
     stateRef.current = cosmicState;
+
+    if (prev === 'IDLE' && (cosmicState === 'LISTENING' || cosmicState === 'CONNECTING')) {
+      wakeFlashRef.current = 1.0;
+    }
+    if (prev === 'SPEAKING' && (cosmicState === 'LISTENING' || cosmicState === 'IDLE')) {
+      doneFlashRef.current = 1.0;
+    }
+    if (cosmicState === 'CONNECTING' || cosmicState === 'RECONNECTING') {
+      connectElapsedRef.current = 0;
+    }
   }, [cosmicState]);
 
   useEffect(() => {
+    toolActiveRef.current = isToolActive;
+  }, [isToolActive]);
+
+  useEffect(() => {
     if (resetViewSignal > 0) {
-      parallaxTargetRef.current.x = 0;
-      parallaxTargetRef.current.y = 0;
-      spinBiasRef.current = 0;
+      targetRotRef.current.x = 0;
+      targetRotRef.current.y = 0;
     }
   }, [resetViewSignal]);
 
   useEffect(() => {
     const container = containerRef.current;
-    const canvas = canvasRef.current;
-    if (!container || !canvas) return;
+    if (!container) return;
 
-    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
-    if (!ctx) return;
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      return;
+    }
 
-    const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    let prefersReducedMotion = reducedMotionQuery?.matches ?? false;
-    const onMotionChange = (ev: MediaQueryListEvent) => {
-      prefersReducedMotion = ev.matches;
+    const isCompact = window.innerWidth < 768;
+    const dpr = Math.min(window.devicePixelRatio || 1, isCompact ? 1.75 : 2);
+    renderer.setPixelRatio(dpr);
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
+    renderer.domElement.setAttribute('data-testid', 'cosmic-plasma-orb-3d');
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 40);
+    camera.position.set(0, 0, 4.15);
+
+    const orbRoot = new THREE.Group();
+    scene.add(orbRoot);
+
+    const glowTexture = createSoftGlowTexture(128);
+
+    // 1. Soft radial background halo sprite
+    const haloMat = new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: new THREE.Color(0x0d74ff),
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const haloSprite = new THREE.Sprite(haloMat);
+    haloSprite.scale.set(4.1, 4.1, 1);
+    orbRoot.add(haloSprite);
+
+    // Inner bright atmospheric haze sprite
+    const coreGlowMat = new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: new THREE.Color(0x38bdf8),
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const coreGlowSprite = new THREE.Sprite(coreGlowMat);
+    coreGlowSprite.scale.set(2.35, 2.35, 1);
+    orbRoot.add(coreGlowSprite);
+
+    // Shared animation uniforms
+    const sharedUniforms = {
+      uTime: { value: 0 },
+      uPixelRatio: { value: dpr },
+      uRedMix: { value: modeRef.current === 'badmash' ? 1.0 : 0.0 },
+      uAmp: { value: 0.14 },
+      uFreq: { value: 1.55 },
+      uLobeBoost: { value: 0.0 },
+      uSpeed: { value: 0.5 },
+      uShellScale: { value: 1.0 },
+      uIntensity: { value: 0.85 },
+      uHotMix: { value: 0.15 },
+      uGlitch: { value: 0.0 },
+      uAudio: { value: 0.0 },
+      uToolMix: { value: 0.0 },
+      uFlareUp: { value: 0.0 },
+      uOpacity: { value: 1.0 },
+      uPulseSpeed: { value: 1.1 },
     };
-    reducedMotionQuery?.addEventListener?.('change', onMotionChange);
 
-    let width = Math.max(1, container.clientWidth || window.innerWidth);
-    let height = Math.max(1, container.clientHeight || window.innerHeight);
-    let dpr = 1;
+    // 2. Organic 3D Particle Membrane Shell
+    const membraneCount = isCompact ? 6800 : 10800;
+    const membraneGeo = buildMembraneGeometry(membraneCount);
+    const membraneMat = new THREE.ShaderMaterial({
+      uniforms: sharedUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute vec3 aDir;
+        attribute vec4 aSeed;
 
-    const resizeCanvas = () => {
-      width = Math.max(1, container.clientWidth || window.innerWidth);
-      height = Math.max(1, container.clientHeight || window.innerHeight);
-      const rawDpr = window.devicePixelRatio || 1;
-      // Cap DPR on smaller/mobile viewports to keep low-end Android devices smooth
-      const maxDpr = width < 768 ? 1.5 : 2.0;
-      dpr = Math.min(rawDpr, maxDpr);
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        uniform float uAmp;
+        uniform float uFreq;
+        uniform float uLobeBoost;
+        uniform float uSpeed;
+        uniform float uShellScale;
+        uniform float uGlitch;
+        uniform float uAudio;
+        uniform float uToolMix;
+        uniform float uFlareUp;
+        uniform float uHotMix;
+
+        varying float vRim;
+        varying float vHeat;
+        varying float vAlpha;
+
+        ${NOISE_GLSL}
+
+        void main() {
+          float shell = aSeed.x;
+          float pSize = aSeed.y;
+          float phase = aSeed.z;
+          float layer = aSeed.w;
+
+          float t = uTime * uSpeed;
+          vec3 displacedDir = deformMembrane(aDir, t, uAmp, uFreq, uLobeBoost, uGlitch);
+          vec3 pos = displacedDir * shell * uShellScale;
+
+          // Subtle voice-driven micro shimmer on outer shell
+          float ripple = sin(aDir.y * 8.0 - uTime * 7.5 + phase) * uAudio * 0.045;
+          pos += aDir * ripple;
+
+          // Hard-thinking upward plasma flare eruption (matches video 00:09-00:12)
+          if (uFlareUp > 0.01) {
+            float upMask = smoothstep(-0.1, 0.95, aDir.y);
+            float plume = trigNoise(aDir * 3.2 + vec3(0.0, -uTime * 2.4, 0.0), uTime * 2.1);
+            pos.y += upMask * uFlareUp * (0.28 + max(0.0, plume) * 0.65);
+            pos.xz *= 1.0 + upMask * uFlareUp * plume * 0.25;
+          }
+
+          // When tool rings activate, condense membrane gently inward into energy haze
+          float condense = mix(1.0, 0.62, uToolMix);
+          pos *= condense;
+
+          vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+          vec3 viewNormal = normalize(normalMatrix * normalize(displacedDir));
+          vec3 viewDir = normalize(-mvPos.xyz);
+
+          // Fresnel-like rim thickening gives hollow organic plasma cell look
+          float fresnel = 1.0 - abs(dot(viewNormal, viewDir));
+          float rim = pow(clamp(fresnel, 0.0, 1.0), 1.55);
+
+          float twinkle = 0.72 + 0.28 * sin(uTime * 3.2 + phase * 3.0);
+          vRim = rim;
+          vHeat = clamp(
+            uHotMix * 0.85 +
+            pow(rim, 1.2) * (0.35 + uHotMix * 0.65) +
+            uFlareUp * smoothstep(-0.1, 0.85, aDir.y) * 0.8 +
+            uAudio * 0.35 +
+            (layer > 0.91 ? 0.35 : 0.0),
+            0.0,
+            1.4
+          );
+
+          // Outer edge very bright & powdery, inner face soft translucent
+          float shellFade = mix(0.24, 1.0, rim);
+          if (layer > 0.91) shellFade *= 0.68; // airy outer dust rim
+          vAlpha = shellFade * twinkle * mix(1.0, 0.28, uToolMix);
+
+          float basePt = (10.5 + rim * 14.0 + uAudio * 4.5 + uHotMix * 3.5) * pSize * uPixelRatio;
+          gl_PointSize = clamp(basePt / max(1.0, -mvPos.z), 1.0, 26.0);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uRedMix;
+        uniform float uIntensity;
+        uniform float uOpacity;
+        uniform float uGlitch;
+
+        varying float vRim;
+        varying float vHeat;
+        varying float vAlpha;
+
+        ${PALETTE_GLSL}
+
+        void main() {
+          vec2 c = gl_PointCoord - 0.5;
+          float d2 = dot(c, c);
+          if (d2 > 0.25) discard;
+
+          float soft = exp(-d2 * 19.0);
+          vec3 deep = paletteDeep(uRedMix);
+          vec3 mid = paletteMid(uRedMix);
+          vec3 hot = paletteHot(uRedMix);
+          vec3 core = paletteCore(uRedMix);
+
+          vec3 col = mix(deep, mid, smoothstep(0.05, 0.55, vHeat));
+          col = mix(col, hot, smoothstep(0.45, 0.92, vHeat));
+          col = mix(col, core, smoothstep(0.9, 1.38, vHeat));
+
+          // Dim slightly during error wisp glitch
+          col *= mix(1.0, 0.58, uGlitch);
+
+          float alpha = soft * vAlpha * uIntensity * uOpacity * 0.42;
+          gl_FragColor = vec4(col * (1.0 + vRim * 0.45), alpha);
+        }
+      `,
+    });
+    const membranePoints = new THREE.Points(membraneGeo, membraneMat);
+    orbRoot.add(membranePoints);
+
+    // 3. Internal 3D Neural Synapse Graph (Edges + Firing Hubs)
+    const { nodeGeo, lineGeo } = buildNeuralGraph(isCompact ? 115 : 155);
+
+    const lineMat = new THREE.ShaderMaterial({
+      uniforms: sharedUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute vec3 aMeta; // progress, edgeSeed, radialBias
+
+        uniform float uTime;
+        uniform float uAmp;
+        uniform float uFreq;
+        uniform float uLobeBoost;
+        uniform float uSpeed;
+        uniform float uShellScale;
+        uniform float uGlitch;
+        uniform float uToolMix;
+        uniform float uFlareUp;
+        uniform float uPulseSpeed;
+        uniform float uHotMix;
+        uniform float uAudio;
+
+        varying float vPulse;
+        varying float vEdgeFade;
+
+        ${NOISE_GLSL}
+
+        void main() {
+          float len = length(position);
+          vec3 dir = len > 0.0001 ? position / len : vec3(0.0, 1.0, 0.0);
+          vec3 warped = deformMembrane(dir, uTime * uSpeed, uAmp * 0.85, uFreq * 0.9, uLobeBoost * 0.5, uGlitch);
+          vec3 pos = warped * len * uShellScale * mix(0.98, 0.72, uToolMix);
+
+          if (uFlareUp > 0.01) {
+            float upMask = smoothstep(-0.2, 0.9, dir.y);
+            pos.y += upMask * uFlareUp * 0.22;
+          }
+
+          float progress = aMeta.x;
+          float seed = aMeta.y;
+          float wave = fract(progress - uTime * uPulseSpeed * (0.45 + seed * 0.75) + seed * 6.0);
+          float spike = pow(max(0.0, 1.0 - abs(wave - 0.5) * 4.5), 2.5);
+
+          vPulse = clamp(spike * (0.55 + uHotMix * 1.15 + uAudio * 0.85 + uToolMix * 0.9) + uHotMix * 0.25, 0.0, 1.5);
+          vEdgeFade = (1.0 - smoothstep(0.62, 0.96, aMeta.z)) * mix(0.55, 1.0, vPulse);
+
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uRedMix;
+        uniform float uIntensity;
+        uniform float uOpacity;
+        uniform float uGlitch;
+
+        varying float vPulse;
+        varying float vEdgeFade;
+
+        ${PALETTE_GLSL}
+
+        void main() {
+          vec3 mid = paletteMid(uRedMix);
+          vec3 hot = paletteHot(uRedMix);
+          vec3 core = paletteCore(uRedMix);
+
+          vec3 col = mix(mid * 0.7, hot, smoothstep(0.25, 0.75, vPulse));
+          col = mix(col, core, smoothstep(0.75, 1.25, vPulse));
+          col *= mix(1.0, 0.45, uGlitch);
+
+          float alpha = (0.14 + vPulse * 0.34) * max(0.25, vEdgeFade) * uIntensity * uOpacity;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const neuralLines = new THREE.LineSegments(lineGeo, lineMat);
+    orbRoot.add(neuralLines);
+
+    const nodeMat = new THREE.ShaderMaterial({
+      uniforms: sharedUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute vec3 aNode; // phase, size, radial
+
+        uniform float uTime;
+        uniform float uPixelRatio;
+        uniform float uAmp;
+        uniform float uFreq;
+        uniform float uLobeBoost;
+        uniform float uSpeed;
+        uniform float uShellScale;
+        uniform float uGlitch;
+        uniform float uToolMix;
+        uniform float uFlareUp;
+        uniform float uPulseSpeed;
+        uniform float uHotMix;
+        uniform float uAudio;
+
+        varying float vEnergy;
+
+        ${NOISE_GLSL}
+
+        void main() {
+          float len = length(position);
+          vec3 dir = len > 0.0001 ? position / len : vec3(0.0, 1.0, 0.0);
+          vec3 warped = deformMembrane(dir, uTime * uSpeed, uAmp * 0.85, uFreq * 0.9, uLobeBoost * 0.5, uGlitch);
+          vec3 pos = warped * len * uShellScale * mix(0.98, 0.72, uToolMix);
+
+          if (uFlareUp > 0.01) {
+            float upMask = smoothstep(-0.2, 0.9, dir.y);
+            pos.y += upMask * uFlareUp * 0.22;
+          }
+
+          float phase = aNode.x;
+          float nSize = aNode.y;
+          float blink = pow(0.5 + 0.5 * sin(uTime * (1.8 + uPulseSpeed * 1.4) + phase * 3.0), 3.0);
+          vEnergy = clamp(blink * (0.65 + uHotMix * 1.1 + uAudio * 0.9 + uToolMix * 1.0) + uHotMix * 0.2, 0.0, 1.5);
+
+          vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+          float pt = (18.0 + vEnergy * 28.0) * nSize * uPixelRatio;
+          gl_PointSize = clamp(pt / max(1.0, -mvPos.z), 2.0, 38.0);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uRedMix;
+        uniform float uIntensity;
+        uniform float uOpacity;
+        uniform float uGlitch;
+
+        varying float vEnergy;
+
+        ${PALETTE_GLSL}
+
+        void main() {
+          vec2 c = gl_PointCoord - 0.5;
+          float d2 = dot(c, c);
+          if (d2 > 0.25) discard;
+
+          float glow = exp(-d2 * 18.0);
+          float star = exp(-d2 * 64.0);
+          vec3 mid = paletteMid(uRedMix);
+          vec3 hot = paletteHot(uRedMix);
+          vec3 core = paletteCore(uRedMix);
+
+          vec3 col = mix(mid, hot, smoothstep(0.15, 0.65, vEnergy));
+          col = mix(col, core, smoothstep(0.55, 1.15, vEnergy) + star * 0.6);
+          col *= mix(1.0, 0.48, uGlitch);
+
+          float alpha = (glow * 0.55 + star * 0.7) * (0.28 + vEnergy * 0.6) * uIntensity * uOpacity;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const neuralNodes = new THREE.Points(nodeGeo, nodeMat);
+    orbRoot.add(neuralNodes);
+
+    // 4. Two Counter-Rotating Gyroscopic Particle Rings (Using-a-tool state, video 00:13-00:15)
+    const ringCount = isCompact ? 1800 : 2800;
+    const ring1Geo = buildOrbitalRingGeometry(ringCount, 1.18, 0.085, 7001);
+    const ring2Geo = buildOrbitalRingGeometry(ringCount, 1.05, 0.075, 7002);
+
+    const makeRingMaterial = (dirSign: number) =>
+      new THREE.ShaderMaterial({
+        uniforms: {
+          ...sharedUniforms,
+          uDirSign: { value: dirSign },
+        },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        vertexShader: /* glsl */ `
+          attribute vec3 aRing; // angle, rand, size
+
+          uniform float uTime;
+          uniform float uPixelRatio;
+          uniform float uToolMix;
+          uniform float uDirSign;
+
+          varying float vGlow;
+
+          void main() {
+            float angle = aRing.x;
+            float r = aRing.y;
+            float sz = aRing.z;
+
+            // Slight organic breathing wobble along ring
+            vec3 pos = position;
+            float swell = 1.0 + 0.05 * sin(angle * 4.0 + uTime * 3.0 * uDirSign);
+            pos.xz *= swell;
+            pos.y += sin(angle * 6.0 - uTime * 2.5 * uDirSign) * 0.025;
+
+            // Scale outward smoothly as rings appear
+            pos *= mix(0.6, 1.0, uToolMix);
+
+            float wave = 0.55 + 0.45 * sin(angle * 3.0 - uTime * 4.2 * uDirSign + r * 6.0);
+            vGlow = wave;
+
+            vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+            float pt = (14.0 + wave * 12.0) * sz * uPixelRatio;
+            gl_PointSize = clamp(pt / max(1.0, -mvPos.z), 1.5, 22.0);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uRedMix;
+          uniform float uToolMix;
+          uniform float uOpacity;
+
+          varying float vGlow;
+
+          ${PALETTE_GLSL}
+
+          void main() {
+            if (uToolMix < 0.01) discard;
+            vec2 c = gl_PointCoord - 0.5;
+            float d2 = dot(c, c);
+            if (d2 > 0.25) discard;
+
+            float soft = exp(-d2 * 18.0);
+            vec3 mid = paletteMid(uRedMix);
+            vec3 hot = paletteHot(uRedMix);
+            vec3 core = paletteCore(uRedMix);
+
+            vec3 col = mix(mid, hot, smoothstep(0.25, 0.78, vGlow));
+            col = mix(col, core, smoothstep(0.78, 1.0, vGlow) * 0.75);
+
+            float alpha = soft * (0.28 + vGlow * 0.52) * uToolMix * uOpacity;
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      });
+
+    const ring1Mat = makeRingMaterial(1.0);
+    const ring2Mat = makeRingMaterial(-1.0);
+    const ring1 = new THREE.Points(ring1Geo, ring1Mat);
+    const ring2 = new THREE.Points(ring2Geo, ring2Mat);
+    ring1.rotation.set(0.42, 0.0, 0.34);
+    ring2.rotation.set(-0.62, 0.25, -0.45);
+    orbRoot.add(ring1);
+    orbRoot.add(ring2);
+
+    // 5. Ambient Drifting Plasma Spores & Solar Flare Sparks
+    const sporeCount = isCompact ? 380 : 620;
+    const sporeGeo = buildAmbientSporesGeometry(sporeCount);
+    const sporeMat = new THREE.ShaderMaterial({
+      uniforms: sharedUniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute vec4 aSpore; // phase, speed, baseRadius, size
+
+        uniform float uTime;
+        uniform float uPixelRatio;
+        uniform float uFlareUp;
+        uniform float uAudio;
+        uniform float uGlitch;
+
+        varying float vAlpha;
+        varying float vHeat;
+
+        void main() {
+          float phase = aSpore.x;
+          float spd = aSpore.y;
+          float baseR = aSpore.z;
+          float sz = aSpore.w;
+
+          float cycle = fract(phase / 6.28318 + uTime * 0.09 * spd * (1.0 + uFlareUp * 2.2));
+          float r = mix(baseR * 0.78, baseR * (1.35 + uFlareUp * 0.55 + uAudio * 0.22), cycle);
+
+          vec3 dir = normalize(position);
+          vec3 pos = dir * r;
+          pos.y += cycle * (0.18 + uFlareUp * 0.65);
+          pos.x += sin(uTime * 1.1 + phase) * 0.08 * (1.0 + uGlitch * 2.5);
+
+          float fade = sin(cycle * 3.14159);
+          vAlpha = fade * (0.35 + uFlareUp * 0.55 + uAudio * 0.25);
+          vHeat = clamp(0.25 + uFlareUp * 0.9 + (1.0 - cycle) * 0.5, 0.0, 1.3);
+
+          vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+          float pt = (8.0 + sz * 9.0 + uFlareUp * 6.0) * uPixelRatio;
+          gl_PointSize = clamp(pt / max(1.0, -mvPos.z), 1.0, 18.0);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uRedMix;
+        uniform float uIntensity;
+        uniform float uOpacity;
+
+        varying float vAlpha;
+        varying float vHeat;
+
+        ${PALETTE_GLSL}
+
+        void main() {
+          vec2 c = gl_PointCoord - 0.5;
+          float d2 = dot(c, c);
+          if (d2 > 0.25) discard;
+          float soft = exp(-d2 * 22.0);
+          vec3 col = mix(paletteMid(uRedMix), paletteHot(uRedMix), smoothstep(0.25, 0.85, vHeat));
+          col = mix(col, paletteCore(uRedMix), smoothstep(0.85, 1.3, vHeat));
+          gl_FragColor = vec4(col, soft * vAlpha * uIntensity * uOpacity * 0.65);
+        }
+      `,
+    });
+    const spores = new THREE.Points(sporeGeo, sporeMat);
+    orbRoot.add(spores);
+
+    // Resize observer
+    const handleResize = () => {
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      camera.aspect = w / h;
+      // Scale orb nicely on narrow mobile portraits vs wide desktop
+      const dist = w < h ? 4.85 : 3.95;
+      camera.position.z = dist;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
     };
-    resizeCanvas();
-
-    const resizeObserver = new ResizeObserver(resizeCanvas);
+    handleResize();
+    const resizeObserver = new ResizeObserver(handleResize);
     resizeObserver.observe(container);
 
-    // Subtle pointer parallax interaction (preserves interactive feel without 3D overhead)
-    let isDragging = false;
-    let lastPtrX = 0;
-    let lastPtrY = 0;
-
+    // Gentle interactive pointer orbit/tilt
     const onPointerDown = (e: PointerEvent) => {
-      isDragging = true;
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
-      canvas.setPointerCapture?.(e.pointerId);
+      dragRef.current.active = true;
+      dragRef.current.lastX = e.clientX;
+      dragRef.current.lastY = e.clientY;
     };
-
     const onPointerMove = (e: PointerEvent) => {
-      if (!isDragging) return;
-      const dx = e.clientX - lastPtrX;
-      const dy = e.clientY - lastPtrY;
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
-      parallaxTargetRef.current.x = Math.max(
-        -28,
-        Math.min(28, parallaxTargetRef.current.x + dx * 0.25),
-      );
-      parallaxTargetRef.current.y = Math.max(
-        -22,
-        Math.min(22, parallaxTargetRef.current.y + dy * 0.22),
-      );
-      spinBiasRef.current += dx * 0.008;
+      if (dragRef.current.active) {
+        const dx = e.clientX - dragRef.current.lastX;
+        const dy = e.clientY - dragRef.current.lastY;
+        dragRef.current.lastX = e.clientX;
+        dragRef.current.lastY = e.clientY;
+        targetRotRef.current.y += dx * 0.005;
+        targetRotRef.current.x = THREE.MathUtils.clamp(
+          targetRotRef.current.x + dy * 0.004,
+          -0.65,
+          0.65,
+        );
+      } else {
+        const rect = container.getBoundingClientRect();
+        const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+        targetRotRef.current.y = THREE.MathUtils.lerp(targetRotRef.current.y, nx * 0.18, 0.08);
+        targetRotRef.current.x = THREE.MathUtils.lerp(targetRotRef.current.x, ny * 0.14, 0.08);
+      }
+    };
+    const onPointerUp = () => {
+      dragRef.current.active = false;
     };
 
-    const onPointerUp = (e: PointerEvent) => {
-      isDragging = false;
-      canvas.releasePointerCapture?.(e.pointerId);
-    };
+    const el = renderer.domElement;
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', onPointerUp);
 
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', onPointerUp);
+    // Color helpers for sprite halos
+    const blueHalo = new THREE.Color(0x0d74ff);
+    const redHalo = new THREE.Color(0xe11d22);
+    const blueCoreGlow = new THREE.Color(0x38bdf8);
+    const redCoreGlow = new THREE.Color(0xff6b2b);
+    const tempHaloColor = new THREE.Color();
+    const tempCoreColor = new THREE.Color();
 
-    // Pre-allocated animation resources (zero per-frame allocations)
-    const particleCount = width < 480 ? 50 : 72;
-    const particles = createParticlePool(particleCount);
-    const ripples = createRipples();
-    const waveX = new Float32Array(WAVE_SEGMENTS + 1);
-    const waveY = new Float32Array(WAVE_SEGMENTS + 1);
-
-    // Reusable RGB buffers for smooth color switching
-    const colCoreCenter: [number, number, number] = [0, 0, 0];
-    const colCoreInner: [number, number, number] = [0, 0, 0];
-    const colCoreMid: [number, number, number] = [0, 0, 0];
-    const colCoreDeep: [number, number, number] = [0, 0, 0];
-    const colWavePrimary: [number, number, number] = [0, 0, 0];
-    const colWaveSecondary: [number, number, number] = [0, 0, 0];
-    const colRingPrimary: [number, number, number] = [0, 0, 0];
-    const colRingAccent: [number, number, number] = [0, 0, 0];
-    const colPartBright: [number, number, number] = [0, 0, 0];
-    const colPartDeep: [number, number, number] = [0, 0, 0];
-    const colAura: [number, number, number] = [0, 0, 0];
-    const colBackdrop: [number, number, number] = [0, 0, 0];
-
-    // Smoothly damped state weights
-    let modeMix = modeRef.current === 'badmash' ? 1 : 0; // 0 = BLUE, 1 = RED
-    let listenMix = 0;
-    let thinkMix = 0;
-    let speakMix = 0;
-    let errorMix = 0;
+    let rafId = 0;
+    let lastNow = performance.now();
+    let elapsed = 0;
     let smoothAudio = 0;
-    let curParallaxX = 0;
-    let curParallaxY = 0;
 
-    let simTime = 0;
-    let ring1Angle = 0;
-    let ring2Angle = 0;
-    let ring3Angle = 0;
-    let ribbonPhase = 0;
-    let rippleCooldown = 0;
+    const animate = (now: number) => {
+      rafId = requestAnimationFrame(animate);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      elapsed += dt;
 
-    const spawnRipple = (strength: number, speed: number, thickness: number) => {
-      for (let i = 0; i < MAX_RIPPLES; i++) {
-        const r = ripples[i];
-        if (!r.active) {
-          r.active = true;
-          r.progress = 0;
-          r.speed = speed;
-          r.strength = strength;
-          r.thickness = thickness;
-          return;
-        }
-      }
-    };
-
-    const drawSmoothWave = (
-      cx: number,
-      cy: number,
-      baseRadius: number,
-      amp: number,
-      phase: number,
-      freqA: number,
-      freqB: number,
-      phaseB: number,
-      audioBoost: number,
-      strokeStyle: string,
-      lineWidth: number,
-    ) => {
-      for (let i = 0; i <= WAVE_SEGMENTS; i++) {
-        const theta = (i / WAVE_SEGMENTS) * TAU;
-        const n1 = Math.sin(theta * freqA + phase);
-        const n2 = Math.cos(theta * freqB - phaseB) * 0.58;
-        const n3 = Math.sin(theta * (freqA + 2) + phase * 1.35) * 0.32;
-        const disp = (n1 + n2 + n3) * (amp + audioBoost);
-        const rad = baseRadius + disp;
-        waveX[i] = cx + Math.cos(theta) * rad;
-        waveY[i] = cy + Math.sin(theta) * rad;
-      }
-
-      ctx.beginPath();
-      const firstMidX = (waveX[WAVE_SEGMENTS - 1] + waveX[0]) * 0.5;
-      const firstMidY = (waveY[WAVE_SEGMENTS - 1] + waveY[0]) * 0.5;
-      ctx.moveTo(firstMidX, firstMidY);
-      for (let i = 0; i < WAVE_SEGMENTS; i++) {
-        const nx = (waveX[i] + waveX[i + 1]) * 0.5;
-        const ny = (waveY[i] + waveY[i + 1]) * 0.5;
-        ctx.quadraticCurveTo(waveX[i], waveY[i], nx, ny);
-      }
-      ctx.closePath();
-      ctx.strokeStyle = strokeStyle;
-      ctx.lineWidth = lineWidth;
-      ctx.stroke();
-    };
-
-    const drawOrbitArcs = (
-      cx: number,
-      cy: number,
-      radius: number,
-      rotation: number,
-      segments: ReadonlyArray<{ start: number; sweep: number; width: number; alpha: number }>,
-      color: [number, number, number],
-      headColor: [number, number, number],
-      glowScale: number,
-    ) => {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(rotation);
-      ctx.lineCap = 'round';
-
-      for (let i = 0; i < segments.length; i++) {
-        const seg = segments[i];
-        const s = seg.start;
-        const e = s + seg.sweep;
-
-        // Soft outer glow pass
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, s, e);
-        ctx.strokeStyle = rgba(color[0], color[1], color[2], Math.min(0.42, seg.alpha * 0.34 * glowScale));
-        ctx.lineWidth = seg.width * 3.1;
-        ctx.stroke();
-
-        // Crisp core arc pass
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, s, e);
-        ctx.strokeStyle = rgba(headColor[0], headColor[1], headColor[2], Math.min(0.95, seg.alpha * glowScale));
-        ctx.lineWidth = seg.width;
-        ctx.stroke();
-
-        // Bright comet node at leading end
-        const ex = Math.cos(e) * radius;
-        const ey = Math.sin(e) * radius;
-        const nodeR = seg.width * 1.9 + 1.5;
-        const nodeGrad = ctx.createRadialGradient(ex, ey, 0, ex, ey, nodeR * 2.2);
-        nodeGrad.addColorStop(0, rgba(255, 255, 255, Math.min(0.95, seg.alpha * glowScale)));
-        nodeGrad.addColorStop(0.45, rgba(headColor[0], headColor[1], headColor[2], Math.min(0.7, seg.alpha * 0.7 * glowScale)));
-        nodeGrad.addColorStop(1, rgba(color[0], color[1], color[2], 0));
-        ctx.fillStyle = nodeGrad;
-        ctx.beginPath();
-        ctx.arc(ex, ey, nodeR * 2.2, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
-    };
-
-    const drawTiltedRing = (
-      cx: number,
-      cy: number,
-      rx: number,
-      ry: number,
-      tilt: number,
-      startAngle: number,
-      endAngle: number,
-      color: [number, number, number],
-      headColor: [number, number, number],
-      widthPx: number,
-      alpha: number,
-    ) => {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(tilt);
-      ctx.lineCap = 'round';
-
-      ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, startAngle, endAngle);
-      ctx.strokeStyle = rgba(color[0], color[1], color[2], alpha * 0.34);
-      ctx.lineWidth = widthPx * 3.0;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, startAngle, endAngle);
-      ctx.strokeStyle = rgba(headColor[0], headColor[1], headColor[2], alpha);
-      ctx.lineWidth = widthPx;
-      ctx.stroke();
-      ctx.restore();
-    };
-
-    const OUTER_ARCS = [
-      { start: 0.15, sweep: 1.45, width: 2.1, alpha: 0.85 },
-      { start: 2.35, sweep: 0.92, width: 1.7, alpha: 0.65 },
-      { start: 3.85, sweep: 1.38, width: 2.0, alpha: 0.82 },
-    ] as const;
-
-    const INNER_ARCS = [
-      { start: 0.6, sweep: 1.1, width: 1.8, alpha: 0.78 },
-      { start: 2.8, sweep: 1.35, width: 1.6, alpha: 0.68 },
-      { start: 5.05, sweep: 0.72, width: 1.9, alpha: 0.72 },
-    ] as const;
-
-    let disposed = false;
-    let frameId = 0;
-    let prevTime = performance.now();
-    let isHidden = document.hidden;
-
-    const renderFrame = (now: number) => {
-      if (disposed || isHidden) return;
-
-      const rawDt = Math.min(0.05, Math.max(0.001, (now - prevTime) / 1000));
-      prevTime = now;
-      const motionScale = prefersReducedMotion ? 0.35 : 1.0;
-      const dt = rawDt * motionScale;
-      simTime += dt;
-
-      const state = stateRef.current;
+      const activeState = stateRef.current;
       const isBadmash = modeRef.current === 'badmash';
-      const isListening = state === 'LISTENING';
-      const isThinking = state === 'CONNECTING' || state === 'RECONNECTING';
-      const isSpeaking = state === 'SPEAKING';
-      const isError = state === 'ERROR';
+      const rawAudio = THREE.MathUtils.clamp(audioLevelRef.current || 0, 0, 1);
+      smoothAudio = damp(smoothAudio, rawAudio, 12, dt);
 
-      // Smoothly transition mode color theme (Normal = BLUE, Badmash = RED)
-      modeMix = damp(modeMix, isBadmash ? 1 : 0, 5.2, rawDt);
-      listenMix = damp(listenMix, isListening ? 1 : 0, 6.0, rawDt);
-      thinkMix = damp(thinkMix, isThinking ? 1 : 0, 6.5, rawDt);
-      speakMix = damp(speakMix, isSpeaking ? 1 : 0, 7.0, rawDt);
-      errorMix = damp(errorMix, isError ? 1 : 0, 8.0, rawDt);
-
-      const rawAudio = Math.max(0, Math.min(1, audioLevelRef.current || 0));
-      const audioLambda = rawAudio > smoothAudio ? 18.0 : 7.5;
-      smoothAudio = damp(smoothAudio, rawAudio, audioLambda, rawDt);
-
-      // Gentle drag parallax damping
-      curParallaxX = damp(curParallaxX, parallaxTargetRef.current.x, 7.5, rawDt);
-      curParallaxY = damp(curParallaxY, parallaxTargetRef.current.y, 7.5, rawDt);
-      if (!isDragging) {
-        parallaxTargetRef.current.x = damp(parallaxTargetRef.current.x, 0, 1.8, rawDt);
-        parallaxTargetRef.current.y = damp(parallaxTargetRef.current.y, 0, 1.8, rawDt);
+      if (wakeFlashRef.current > 0) {
+        wakeFlashRef.current = Math.max(0, wakeFlashRef.current - dt * 0.85);
       }
-      spinBiasRef.current = damp(spinBiasRef.current, 0, 2.5, rawDt);
-
-      // Interpolate palette strictly between BLUE (Normal) and RED (Badmash)
-      mixRgb(BLUE_PALETTE.coreCenter, RED_PALETTE.coreCenter, modeMix, colCoreCenter);
-      mixRgb(BLUE_PALETTE.coreInner, RED_PALETTE.coreInner, modeMix, colCoreInner);
-      mixRgb(BLUE_PALETTE.coreMid, RED_PALETTE.coreMid, modeMix, colCoreMid);
-      mixRgb(BLUE_PALETTE.coreDeep, RED_PALETTE.coreDeep, modeMix, colCoreDeep);
-      mixRgb(BLUE_PALETTE.wavePrimary, RED_PALETTE.wavePrimary, modeMix, colWavePrimary);
-      mixRgb(BLUE_PALETTE.waveSecondary, RED_PALETTE.waveSecondary, modeMix, colWaveSecondary);
-      mixRgb(BLUE_PALETTE.ringPrimary, RED_PALETTE.ringPrimary, modeMix, colRingPrimary);
-      mixRgb(BLUE_PALETTE.ringAccent, RED_PALETTE.ringAccent, modeMix, colRingAccent);
-      mixRgb(BLUE_PALETTE.particleBright, RED_PALETTE.particleBright, modeMix, colPartBright);
-      mixRgb(BLUE_PALETTE.particleDeep, RED_PALETTE.particleDeep, modeMix, colPartDeep);
-      mixRgb(BLUE_PALETTE.aura, RED_PALETTE.aura, modeMix, colAura);
-      mixRgb(BLUE_PALETTE.backdrop, RED_PALETTE.backdrop, modeMix, colBackdrop);
-
-      // Controlled flicker factor for ERROR state (alive & unmistakable, never harsh/broken)
-      let errorFlicker = 1;
-      if (errorMix > 0.01) {
-        const wave = Math.sin(simTime * 19.0) * 0.5 + Math.sin(simTime * 31.7) * 0.35 + Math.cos(simTime * 11.3) * 0.25;
-        const dip = wave < -0.55 ? 0.58 : wave > 0.65 ? 1.18 : 0.94;
-        errorFlicker = lerpNum(1, dip, errorMix);
-        mixRgb(colRingAccent, ERROR_FLASH, errorMix * (0.45 + Math.abs(Math.sin(simTime * 7.5)) * 0.35), colRingAccent);
-        mixRgb(colWavePrimary, ERROR_ACCENT, errorMix * 0.65, colWavePrimary);
+      if (doneFlashRef.current > 0) {
+        doneFlashRef.current = Math.max(0, doneFlashRef.current - dt * 0.72);
+      }
+      if (activeState === 'CONNECTING' || activeState === 'RECONNECTING') {
+        connectElapsedRef.current += dt;
       }
 
-      // Compute layout center so orb sits beautifully between header bar and bottom control dock
-      const cx = width * 0.5 + curParallaxX * 0.65;
-      const isPortrait = height > width;
-      const cy = height * (isPortrait ? 0.445 : 0.455) + curParallaxY * 0.55;
-      const minDim = Math.min(width, height);
-      const baseR = Math.max(54, Math.min(isPortrait ? 132 : 148, minDim * (isPortrait ? 0.21 : 0.195)));
+      const wake = wakeFlashRef.current;
+      const done = doneFlashRef.current;
 
-      // Badmash mode gets slightly bolder, more aggressive pulse cadence
-      const breathSpeed = lerpNum(1.55, 2.35, modeMix);
-      const breathAmp = lerpNum(0.032, 0.052, modeMix);
-      const idleBreath = Math.sin(simTime * breathSpeed) * breathAmp;
-      const thinkPulse = Math.sin(simTime * 5.2) * 0.055 * thinkMix;
-      const listenPulse = Math.sin(simTime * 3.4) * 0.025 * listenMix;
-      const audioScale = smoothAudio * (0.14 * speakMix + 0.1 * listenMix + 0.05);
-      const speakWave = Math.sin(simTime * 6.8) * (0.022 + smoothAudio * 0.035) * speakMix;
-      const orbFloatY = Math.sin(simTime * (1.2 + modeMix * 0.35 + speakMix * 0.8)) * (4 + smoothAudio * 6 + speakMix * 3);
+      // Decide state-specific target shader parameters matching the video frames
+      let tAmp = 0.14;
+      let tFreq = 1.5;
+      let tLobe = 0.0;
+      let tSpeed = 0.45;
+      let tScale = 0.96;
+      let tIntensity = 0.92;
+      let tHot = 0.12;
+      let tGlitch = 0.0;
+      let tTool = 0.0;
+      let tFlare = 0.0;
+      let tPulseSpeed = 0.9;
+      let tHaloOpacity = 0.24;
+      let tCoreOpacity = 0.14;
 
-      const coreY = cy + orbFloatY;
-      const coreR = baseR * (1 + idleBreath + thinkPulse + listenPulse + speakWave + audioScale);
-
-      // Speed multipliers per assistant state
-      const stateSpeed =
-        1.0 +
-        modeMix * 0.28 +
-        listenMix * 0.42 +
-        thinkMix * 1.45 +
-        speakMix * (0.75 + smoothAudio * 1.35) +
-        errorMix * 0.35;
-
-      ring1Angle += dt * (0.34 * stateSpeed) + spinBiasRef.current * rawDt * 2.2;
-      ring2Angle -= dt * (0.48 * stateSpeed) - spinBiasRef.current * rawDt * 1.5;
-      ring3Angle += dt * (0.24 * stateSpeed);
-      ribbonPhase += dt * (0.95 * stateSpeed);
-
-      // Spawn expanding energy ripple rings on audio peaks or thinking cadence
-      rippleCooldown -= rawDt;
-      if (rippleCooldown <= 0 && !prefersReducedMotion) {
-        if (speakMix > 0.35 && smoothAudio > 0.12) {
-          spawnRipple(0.45 + smoothAudio * 0.55, 0.72 + smoothAudio * 0.48, 1.8 + smoothAudio * 1.8);
-          rippleCooldown = Math.max(0.24, 0.52 - smoothAudio * 0.28);
-        } else if (listenMix > 0.4 && smoothAudio > 0.16) {
-          spawnRipple(0.32 + smoothAudio * 0.42, 0.58 + smoothAudio * 0.3, 1.5 + smoothAudio * 1.0);
-          rippleCooldown = 0.58;
-        } else if (thinkMix > 0.5) {
-          spawnRipple(0.36, 0.65, 1.5);
-          rippleCooldown = 0.85;
-        } else if (idleBreath > breathAmp * 0.88) {
-          spawnRipple(0.18 + modeMix * 0.08, 0.32 + modeMix * 0.1, 1.2);
-          rippleCooldown = 2.6;
+      if (activeState === 'LISTENING') {
+        // Video 00:03-00:04: billowing membrane rippling with voice
+        tAmp = 0.17 + smoothAudio * 0.22;
+        tFreq = 1.75 + smoothAudio * 0.5;
+        tLobe = smoothAudio * 0.08 + wake * 0.22;
+        tSpeed = 0.72 + smoothAudio * 0.5;
+        tScale = 0.98 + smoothAudio * 0.1 + wake * 0.12;
+        tIntensity = 1.05 + wake * 0.35;
+        tHot = 0.22 + smoothAudio * 0.55 + wake * 0.65;
+        tPulseSpeed = 1.45 + smoothAudio * 1.4;
+        tHaloOpacity = 0.3 + smoothAudio * 0.18 + wake * 0.22;
+        tCoreOpacity = 0.2 + smoothAudio * 0.22 + wake * 0.35;
+      } else if (activeState === 'CONNECTING' || activeState === 'RECONNECTING') {
+        // Video 00:05-00:15: Thinking (hard supernova flare) <-> Using a tool (two counter-rotating rings)
+        const cycle = connectElapsedRef.current;
+        const showRings = toolActiveRef.current || Math.sin(cycle * 0.95 - 0.6) > 0.15;
+        if (showRings) {
+          tAmp = 0.14;
+          tFreq = 2.0;
+          tSpeed = 1.1;
+          tScale = 0.94;
+          tIntensity = 1.12;
+          tHot = 0.82;
+          tTool = 1.0;
+          tPulseSpeed = 2.2;
+          tHaloOpacity = 0.34;
+          tCoreOpacity = 0.3;
+        } else {
+          // Hard effort thinking supernova flare
+          tAmp = 0.22;
+          tFreq = 2.15;
+          tLobe = 0.09;
+          tSpeed = 1.25;
+          tScale = 1.0;
+          tIntensity = 1.25;
+          tHot = 0.92;
+          tFlare = 0.85;
+          tPulseSpeed = 2.4;
+          tHaloOpacity = 0.44;
+          tCoreOpacity = 0.38;
         }
+      } else if (activeState === 'SPEAKING') {
+        // Video 00:16-00:18: full membrane with intensely pulsing white-hot neural synapses
+        tAmp = 0.16 + smoothAudio * 0.2;
+        tFreq = 1.65 + smoothAudio * 0.45;
+        tLobe = smoothAudio * 0.07;
+        tSpeed = 0.85 + smoothAudio * 0.65;
+        tScale = 1.0 + smoothAudio * 0.09;
+        tIntensity = 1.18 + smoothAudio * 0.25;
+        tHot = 0.58 + smoothAudio * 0.52;
+        tPulseSpeed = 2.1 + smoothAudio * 1.8;
+        tHaloOpacity = 0.38 + smoothAudio * 0.22;
+        tCoreOpacity = 0.32 + smoothAudio * 0.24;
+      } else if (activeState === 'ERROR') {
+        // Video 00:21-00:22: dimming glitching wisps
+        tAmp = 0.24;
+        tFreq = 2.3;
+        tSpeed = 0.35;
+        tScale = 0.94;
+        tIntensity = 0.58;
+        tHot = 0.04;
+        tGlitch = 1.0;
+        tPulseSpeed = 0.4;
+        tHaloOpacity = 0.12;
+        tCoreOpacity = 0.05;
+      } else {
+        // IDLE (video 00:00 kneading quietly + optional done glow)
+        tAmp = 0.14;
+        tFreq = 1.48;
+        tLobe = 0.0;
+        tSpeed = 0.44;
+        tScale = 0.96 + Math.sin(elapsed * 0.8) * 0.02 + done * 0.08;
+        tIntensity = 0.92 + done * 0.38;
+        tHot = 0.1 + done * 0.85;
+        tPulseSpeed = 0.88 + done * 0.6;
+        tHaloOpacity = 0.24 + done * 0.26;
+        tCoreOpacity = 0.14 + done * 0.34;
       }
 
-      // Reset transform & clear canvas
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-
-      // 1. Atmospheric Ambient Mode Backdrop Glow (guarantees crisp Blue vs Red theme)
-      const bgRadius = Math.max(width, height) * 0.72;
-      const bgGrad = ctx.createRadialGradient(cx, coreY, baseR * 0.25, cx, coreY, bgRadius);
-      bgGrad.addColorStop(0, rgba(colAura[0], colAura[1], colAura[2], (0.24 + smoothAudio * 0.14 + modeMix * 0.05) * errorFlicker));
-      bgGrad.addColorStop(0.36, rgba(colBackdrop[0], colBackdrop[1], colBackdrop[2], 0.52));
-      bgGrad.addColorStop(0.75, rgba(colBackdrop[0], colBackdrop[1], colBackdrop[2], 0.18));
-      bgGrad.addColorStop(1, 'rgba(6,9,19,0)');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, width, height);
-
-      // Switch to additive blending for luminous futuristic energy layers
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-
-      // 2. Wide Soft Outer Light Aura
-      const auraR = coreR * (2.65 + smoothAudio * 0.55 + thinkMix * 0.18 + modeMix * 0.15);
-      const auraGrad = ctx.createRadialGradient(cx, coreY, coreR * 0.35, cx, coreY, auraR);
-      const auraStrength = (0.34 + smoothAudio * 0.24 + listenMix * 0.08 + speakMix * 0.1 + modeMix * 0.06) * errorFlicker;
-      auraGrad.addColorStop(0, rgba(colCoreInner[0], colCoreInner[1], colCoreInner[2], auraStrength * 0.72));
-      auraGrad.addColorStop(0.34, rgba(colAura[0], colAura[1], colAura[2], auraStrength * 0.44));
-      auraGrad.addColorStop(0.68, rgba(colCoreDeep[0], colCoreDeep[1], colCoreDeep[2], auraStrength * 0.18));
-      auraGrad.addColorStop(1, rgba(colCoreDeep[0], colCoreDeep[1], colCoreDeep[2], 0));
-      ctx.fillStyle = auraGrad;
-      ctx.beginPath();
-      ctx.arc(cx, coreY, auraR, 0, TAU);
-      ctx.fill();
-
-      // 3. Expanding Energy Ripple Pulses
-      for (let i = 0; i < MAX_RIPPLES; i++) {
-        const rip = ripples[i];
-        if (!rip.active) continue;
-        rip.progress += dt * rip.speed;
-        if (rip.progress >= 1) {
-          rip.active = false;
-          continue;
-        }
-        const eased = 1 - (1 - rip.progress) * (1 - rip.progress);
-        const rad = coreR * (1.02 + eased * 1.48);
-        const alpha = (1 - rip.progress) * (1 - rip.progress) * rip.strength * 0.46 * errorFlicker;
-        ctx.beginPath();
-        ctx.arc(cx, coreY, rad, 0, TAU);
-        ctx.strokeStyle = rgba(colWavePrimary[0], colWavePrimary[1], colWavePrimary[2], alpha);
-        ctx.lineWidth = rip.thickness * (1 - rip.progress * 0.45);
-        ctx.stroke();
+      // Override to dual counter-rotating rings anytime a real tool call / live search runs
+      if (toolActiveRef.current) {
+        tTool = 1.0;
+        tHot = Math.max(tHot, 0.8);
       }
 
-      // 4. Back half of tilted elliptical energy ring (gives depth while pure 2D)
-      const tiltA = -0.36 + Math.sin(simTime * 0.55) * 0.08 + curParallaxY * 0.004;
-      const tiltRx = coreR * (1.58 + smoothAudio * 0.12 + listenMix * 0.06);
-      const tiltRy = coreR * (0.44 + Math.cos(simTime * 0.65) * 0.05);
-      drawTiltedRing(
-        cx,
-        coreY,
-        tiltRx,
-        tiltRy,
-        tiltA,
-        Math.PI,
-        TAU,
-        colRingPrimary,
-        colRingAccent,
-        1.8,
-        (0.45 + smoothAudio * 0.25) * errorFlicker,
+      // Smoothly damp all uniforms
+      sharedUniforms.uTime.value = elapsed;
+      sharedUniforms.uRedMix.value = damp(sharedUniforms.uRedMix.value, isBadmash ? 1.0 : 0.0, 5.5, dt);
+      sharedUniforms.uAmp.value = damp(sharedUniforms.uAmp.value, tAmp, 5.0, dt);
+      sharedUniforms.uFreq.value = damp(sharedUniforms.uFreq.value, tFreq, 4.5, dt);
+      sharedUniforms.uLobeBoost.value = damp(sharedUniforms.uLobeBoost.value, tLobe, 6.0, dt);
+      sharedUniforms.uSpeed.value = damp(sharedUniforms.uSpeed.value, tSpeed, 4.0, dt);
+      sharedUniforms.uShellScale.value = damp(sharedUniforms.uShellScale.value, tScale, 5.0, dt);
+      sharedUniforms.uIntensity.value = damp(sharedUniforms.uIntensity.value, tIntensity, 5.0, dt);
+      sharedUniforms.uHotMix.value = damp(sharedUniforms.uHotMix.value, tHot, 5.5, dt);
+      sharedUniforms.uGlitch.value = damp(sharedUniforms.uGlitch.value, tGlitch, 6.0, dt);
+      sharedUniforms.uAudio.value = smoothAudio;
+      sharedUniforms.uToolMix.value = damp(sharedUniforms.uToolMix.value, tTool, 4.2, dt);
+      sharedUniforms.uFlareUp.value = damp(sharedUniforms.uFlareUp.value, tFlare, 3.8, dt);
+      sharedUniforms.uPulseSpeed.value = damp(sharedUniforms.uPulseSpeed.value, tPulseSpeed, 4.0, dt);
+
+      // Update halo sprite colors & opacity
+      const redMix = sharedUniforms.uRedMix.value;
+      tempHaloColor.lerpColors(blueHalo, redHalo, redMix);
+      tempCoreColor.lerpColors(blueCoreGlow, redCoreGlow, redMix);
+      haloMat.color.copy(tempHaloColor);
+      coreGlowMat.color.copy(tempCoreColor);
+      haloMat.opacity = damp(haloMat.opacity, tHaloOpacity, 5.0, dt);
+      coreGlowMat.opacity = damp(coreGlowMat.opacity, tCoreOpacity, 5.0, dt);
+      const glowScale = 3.8 + sharedUniforms.uHotMix.value * 0.65 + smoothAudio * 0.55;
+      haloSprite.scale.set(glowScale, glowScale, 1);
+
+      // Rotate orb gently + counter-rotating tool rings
+      orbRoot.rotation.x = damp(orbRoot.rotation.x, targetRotRef.current.x, 4.5, dt);
+      orbRoot.rotation.y = damp(
+        orbRoot.rotation.y,
+        targetRotRef.current.y + Math.sin(elapsed * 0.22) * 0.14,
+        4.5,
+        dt,
       );
+      neuralLines.rotation.y += dt * (0.08 + sharedUniforms.uHotMix.value * 0.24);
+      neuralNodes.rotation.y = neuralLines.rotation.y;
+      membranePoints.rotation.y += dt * 0.045;
 
-      // 5. Outer Rotating Telemetry Tick Ring
-      const tickRingR = baseR * (1.84 + smoothAudio * 0.08 + listenMix * 0.04);
-      ctx.save();
-      ctx.translate(cx, coreY);
-      ctx.rotate(-ring3Angle * 0.45);
-      ctx.lineCap = 'round';
-      for (let i = 0; i < TICK_COUNT; i++) {
-        const ang = (i / TICK_COUNT) * TAU;
-        const isMajor = i % 6 === 0;
-        const audioKick = (listenMix + speakMix) * smoothAudio * (Math.sin(ang * 4 + simTime * 8) * 0.5 + 0.5) * 8;
-        const inner = tickRingR - (isMajor ? 6 : 2.5);
-        const outer = tickRingR + (isMajor ? 4 : 2) + audioKick;
-        const pulse = 0.2 + 0.2 * Math.sin(simTime * 2.5 + i * 0.5);
-        ctx.beginPath();
-        ctx.moveTo(Math.cos(ang) * inner, Math.sin(ang) * inner);
-        ctx.lineTo(Math.cos(ang) * outer, Math.sin(ang) * outer);
-        ctx.strokeStyle = rgba(
-          colRingPrimary[0],
-          colRingPrimary[1],
-          colRingPrimary[2],
-          (isMajor ? 0.52 : pulse * 0.65) * errorFlicker,
-        );
-        ctx.lineWidth = isMajor ? 1.8 : 1.05;
-        ctx.stroke();
-      }
-      ctx.restore();
+      // Counter-rotating gyroscopic rings
+      ring1.rotation.y += dt * 1.15;
+      ring1.rotation.z = 0.34 + Math.sin(elapsed * 0.65) * 0.08;
+      ring2.rotation.y -= dt * 1.35;
+      ring2.rotation.x = -0.62 + Math.cos(elapsed * 0.55) * 0.08;
 
-      // 6. Glowing Circular Outer Rings with Comet Energy Nodes
-      const outerRingGlow = (0.78 + smoothAudio * 0.42 + thinkMix * 0.24 + listenMix * 0.14) * errorFlicker;
-      drawOrbitArcs(
-        cx,
-        coreY,
-        baseR * (1.66 + smoothAudio * 0.1 + listenMix * 0.05),
-        ring1Angle,
-        OUTER_ARCS,
-        colAura,
-        colRingPrimary,
-        outerRingGlow,
-      );
-      drawOrbitArcs(
-        cx,
-        coreY,
-        baseR * (1.38 + smoothAudio * 0.08 + thinkMix * -0.05),
-        ring2Angle,
-        INNER_ARCS,
-        colWaveSecondary,
-        colRingAccent,
-        outerRingGlow * 0.95,
-      );
-
-      // Faint full continuous orbital halo rings
-      ctx.beginPath();
-      ctx.arc(cx, coreY, baseR * (1.52 + smoothAudio * 0.06), 0, TAU);
-      ctx.strokeStyle = rgba(colRingPrimary[0], colRingPrimary[1], colRingPrimary[2], (0.14 + smoothAudio * 0.12) * errorFlicker);
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-
-      // 7. Dynamic Harmonic Energy Waves Surrounding Core
-      const waveBaseAmp = baseR * (0.042 + listenMix * 0.045 + speakMix * 0.068 + thinkMix * 0.032 + modeMix * 0.018);
-      const waveAudioAmp = baseR * smoothAudio * (0.16 * speakMix + 0.14 * listenMix + 0.06);
-      const waveGlowAlpha = (0.42 + smoothAudio * 0.35 + listenMix * 0.2 + speakMix * 0.24) * errorFlicker;
-
-      drawSmoothWave(
-        cx,
-        coreY,
-        coreR * 1.17,
-        waveBaseAmp * 1.1,
-        simTime * (1.9 + speakMix * 1.8),
-        5,
-        3,
-        simTime * 1.4,
-        waveAudioAmp * 1.05,
-        rgba(colWavePrimary[0], colWavePrimary[1], colWavePrimary[2], Math.min(0.85, waveGlowAlpha)),
-        2.1 + smoothAudio * 1.6,
-      );
-      drawSmoothWave(
-        cx,
-        coreY,
-        coreR * 1.24,
-        waveBaseAmp * 0.9,
-        -simTime * (1.5 + listenMix * 1.4 + speakMix * 1.6),
-        4,
-        6,
-        simTime * 2.1,
-        waveAudioAmp * 0.85,
-        rgba(colWaveSecondary[0], colWaveSecondary[1], colWaveSecondary[2], Math.min(0.75, waveGlowAlpha * 0.78)),
-        1.7 + smoothAudio * 1.1,
-      );
-      drawSmoothWave(
-        cx,
-        coreY,
-        coreR * 1.11,
-        waveBaseAmp * 0.65,
-        simTime * (2.6 + thinkMix * 2.2),
-        6,
-        5,
-        -simTime * 1.8,
-        waveAudioAmp * 0.65,
-        rgba(colCoreCenter[0], colCoreCenter[1], colCoreCenter[2], Math.min(0.65, waveGlowAlpha * 0.56)),
-        1.3 + smoothAudio * 0.8,
-      );
-
-      // 8. Core Energy Sphere (Clipped Swirled Plasma + Deep Gradient + Incandescent Heart)
-      ctx.save();
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.beginPath();
-      ctx.arc(cx, coreY, coreR, 0, TAU);
-      ctx.clip();
-
-      // Base volumetric sphere gradient
-      const coreGrad = ctx.createRadialGradient(
-        cx - coreR * 0.22,
-        coreY - coreR * 0.24,
-        coreR * 0.08,
-        cx,
-        coreY,
-        coreR * 1.06,
-      );
-      coreGrad.addColorStop(0, rgba(colCoreCenter[0], colCoreCenter[1], colCoreCenter[2], 0.96 * errorFlicker));
-      coreGrad.addColorStop(0.28, rgba(colCoreInner[0], colCoreInner[1], colCoreInner[2], 0.92 * errorFlicker));
-      coreGrad.addColorStop(0.64, rgba(colCoreMid[0], colCoreMid[1], colCoreMid[2], 0.92));
-      coreGrad.addColorStop(1, rgba(colCoreDeep[0], colCoreDeep[1], colCoreDeep[2], 0.96));
-      ctx.fillStyle = coreGrad;
-      ctx.fillRect(cx - coreR - 2, coreY - coreR - 2, coreR * 2 + 4, coreR * 2 + 4);
-
-      // Swirling plasma energy ribbons inside the ball
-      ctx.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < 4; i++) {
-        const ang = ribbonPhase * (0.72 + i * 0.18) * (i % 2 === 0 ? 1 : -1) + i * 1.57;
-        const offsetX = Math.cos(ang) * coreR * 0.28;
-        const offsetY = Math.sin(ang * 1.2) * coreR * 0.22;
-        const blobR = coreR * (0.58 + Math.sin(simTime * 2.2 + i) * 0.08 + smoothAudio * 0.12);
-        const ribGrad = ctx.createRadialGradient(
-          cx + offsetX,
-          coreY + offsetY,
-          0,
-          cx + offsetX,
-          coreY + offsetY,
-          blobR,
-        );
-        ribGrad.addColorStop(0, rgba(colWavePrimary[0], colWavePrimary[1], colWavePrimary[2], (0.34 + smoothAudio * 0.22) * errorFlicker));
-        ribGrad.addColorStop(0.55, rgba(colCoreInner[0], colCoreInner[1], colCoreInner[2], 0.14));
-        ribGrad.addColorStop(1, rgba(colCoreDeep[0], colCoreDeep[1], colCoreDeep[2], 0));
-        ctx.fillStyle = ribGrad;
-        ctx.beginPath();
-        ctx.arc(cx + offsetX, coreY + offsetY, blobR, 0, TAU);
-        ctx.fill();
-      }
-
-      // Dynamic internal energy arcs inside sphere
-      ctx.lineCap = 'round';
-      for (let i = 0; i < 3; i++) {
-        const rot = ribbonPhase * (0.9 + i * 0.25) + i * 2.1;
-        const wavePull = Math.sin(simTime * 2.6 + i * 1.9) * coreR * (0.28 + smoothAudio * 0.18);
-        const sx = cx + Math.cos(rot) * coreR * 0.85;
-        const sy = coreY + Math.sin(rot) * coreR * 0.85;
-        const ex = cx + Math.cos(rot + Math.PI * 0.92) * coreR * 0.82;
-        const ey = coreY + Math.sin(rot + Math.PI * 0.92) * coreR * 0.82;
-        const ctrlX = cx + Math.cos(rot + Math.PI * 0.45) * wavePull;
-        const ctrlY = coreY + Math.sin(rot + Math.PI * 0.45) * wavePull;
-
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, ex, ey);
-        ctx.strokeStyle = rgba(colCoreCenter[0], colCoreCenter[1], colCoreCenter[2], (0.18 + smoothAudio * 0.26 + modeMix * 0.08) * errorFlicker);
-        ctx.lineWidth = 4.2 + smoothAudio * 2.2;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, ex, ey);
-        ctx.strokeStyle = rgba(255, 255, 255, (0.38 + smoothAudio * 0.34) * errorFlicker);
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      }
-
-      // Bright incandescent inner energy nucleus
-      const nucR = coreR * (0.42 + smoothAudio * 0.14 + thinkMix * 0.08 + Math.sin(simTime * (3.2 + modeMix * 1.4)) * 0.03);
-      const nucGrad = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, nucR);
-      nucGrad.addColorStop(0, rgba(255, 255, 255, (0.88 + smoothAudio * 0.12) * errorFlicker));
-      nucGrad.addColorStop(0.35, rgba(colCoreCenter[0], colCoreCenter[1], colCoreCenter[2], 0.56 * errorFlicker));
-      nucGrad.addColorStop(1, rgba(colCoreInner[0], colCoreInner[1], colCoreInner[2], 0));
-      ctx.fillStyle = nucGrad;
-      ctx.beginPath();
-      ctx.arc(cx, coreY, nucR, 0, TAU);
-      ctx.fill();
-
-      // Subtle glossy specular crescent on upper-left of energy ball
-      const specGrad = ctx.createRadialGradient(
-        cx - coreR * 0.34,
-        coreY - coreR * 0.38,
-        coreR * 0.02,
-        cx - coreR * 0.3,
-        coreY - coreR * 0.32,
-        coreR * 0.52,
-      );
-      specGrad.addColorStop(0, 'rgba(255,255,255,0.42)');
-      specGrad.addColorStop(0.45, 'rgba(255,255,255,0.10)');
-      specGrad.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = specGrad;
-      ctx.beginPath();
-      ctx.arc(cx - coreR * 0.28, coreY - coreR * 0.32, coreR * 0.54, 0, TAU);
-      ctx.fill();
-
-      ctx.restore();
-
-      // 9. Crisp Fresnel Glowing Rim Around Core Sphere
-      ctx.beginPath();
-      ctx.arc(cx, coreY, coreR, 0, TAU);
-      ctx.strokeStyle = rgba(colCoreInner[0], colCoreInner[1], colCoreInner[2], (0.48 + smoothAudio * 0.28) * errorFlicker);
-      ctx.lineWidth = 6.5 + smoothAudio * 3.0;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(cx, coreY, coreR, 0, TAU);
-      ctx.strokeStyle = rgba(colCoreCenter[0], colCoreCenter[1], colCoreCenter[2], (0.85 + smoothAudio * 0.15) * errorFlicker);
-      ctx.lineWidth = 1.9 + smoothAudio * 0.9;
-      ctx.stroke();
-
-      // 10. Front half of tilted elliptical energy ring
-      drawTiltedRing(
-        cx,
-        coreY,
-        tiltRx,
-        tiltRy,
-        tiltA,
-        0,
-        Math.PI,
-        colRingPrimary,
-        colCoreCenter,
-        2.1,
-        (0.76 + smoothAudio * 0.24) * errorFlicker,
-      );
-
-      // 11. Floating & Reacting 2D Energy Particles
-      for (let i = 0; i < particles.length; i++) {
-        const p = particles[i];
-        const stateSpeedMult =
-          1.0 +
-          modeMix * 0.24 +
-          listenMix * 0.55 +
-          thinkMix * 2.1 +
-          speakMix * (0.95 + smoothAudio * 1.45);
-        p.angle += p.speed * dt * stateSpeedMult;
-
-        let orbitScale = p.baseOrbit;
-
-        // THINKING (CONNECTING / RECONNECTING): particles gather inward toward the core
-        if (thinkMix > 0.02) {
-          p.pullProgress = (p.pullProgress + dt * (0.48 + p.layer * 0.12)) % 1;
-          const gatheredOrbit = lerpNum(p.baseOrbit * 1.25, 0.88, p.pullProgress);
-          orbitScale = lerpNum(orbitScale, gatheredOrbit, thinkMix);
-        }
-
-        // LISTENING & SPEAKING: particles pulse radially with voice/mic amplitude
-        const radialWave = Math.sin(simTime * (2.2 + listenMix * 2.4 + speakMix * 3.4) + p.phase) * p.driftAmp;
-        const audioPush = smoothAudio * (0.38 * speakMix + 0.34 * listenMix) * (p.layer === 0 ? 1.15 : 0.72);
-        const targetOffset = radialWave + audioPush;
-        p.orbitOffset = damp(p.orbitOffset, targetOffset, 8.5, rawDt);
-
-        const rDist = baseR * (orbitScale + p.orbitOffset);
-        const jitter = errorMix > 0.05 ? Math.sin(simTime * 42 + i * 3.1) * 4.5 * errorMix : 0;
-        const px = cx + Math.cos(p.angle) * rDist + jitter;
-        const py = coreY + Math.sin(p.angle) * rDist * (p.layer === 0 ? 0.94 : 0.98) + jitter * 0.6;
-
-        // Smooth particle color mixing (Cyan/Light-Blue for Normal, Crimson/Dark-Red for Badmash)
-        const pr = lerpNum(colPartDeep[0], colPartBright[0], p.brightMix);
-        const pg = lerpNum(colPartDeep[1], colPartBright[1], p.brightMix);
-        const pb = lerpNum(colPartDeep[2], colPartBright[2], p.brightMix);
-
-        const twinkle = 0.72 + 0.28 * Math.sin(simTime * (2.6 + p.phase) + i);
-        const pAlpha = Math.min(1, p.alpha * twinkle * (0.85 + smoothAudio * 0.45) * errorFlicker);
-        const pSize = p.size * (1 + smoothAudio * (0.45 * speakMix + 0.35 * listenMix) + modeMix * 0.08);
-
-        // Soft glow halo around particle (much faster than canvas shadowBlur)
-        const haloR = pSize * (p.layer === 0 ? 3.2 : 2.6);
-        const pGrad = ctx.createRadialGradient(px, py, 0, px, py, haloR);
-        pGrad.addColorStop(0, rgba(255, 255, 255, pAlpha * 0.85));
-        pGrad.addColorStop(0.32, rgba(pr, pg, pb, pAlpha * 0.68));
-        pGrad.addColorStop(1, rgba(pr, pg, pb, 0));
-        ctx.fillStyle = pGrad;
-        ctx.beginPath();
-        ctx.arc(px, py, haloR, 0, TAU);
-        ctx.fill();
-      }
-
-      ctx.restore();
-
-      frameId = requestAnimationFrame(renderFrame);
+      renderer.render(scene, camera);
     };
 
-    const onVisibilityChange = () => {
-      isHidden = document.hidden;
-      if (isHidden) {
-        cancelAnimationFrame(frameId);
-      } else if (!disposed) {
-        prevTime = performance.now();
-        frameId = requestAnimationFrame(renderFrame);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    frameId = requestAnimationFrame(renderFrame);
+    rafId = requestAnimationFrame(animate);
 
     return () => {
-      disposed = true;
-      cancelAnimationFrame(frameId);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      reducedMotionQuery?.removeEventListener?.('change', onMotionChange);
+      cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointercancel', onPointerUp);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('pointercancel', onPointerUp);
+
+      membraneGeo.dispose();
+      membraneMat.dispose();
+      nodeGeo.dispose();
+      nodeMat.dispose();
+      lineGeo.dispose();
+      lineMat.dispose();
+      ring1Geo.dispose();
+      ring1Mat.dispose();
+      ring2Geo.dispose();
+      ring2Mat.dispose();
+      sporeGeo.dispose();
+      sporeMat.dispose();
+      glowTexture.dispose();
+      haloMat.dispose();
+      coreGlowMat.dispose();
+      renderer.dispose();
+
+      if (el.parentNode === container) {
+        container.removeChild(el);
+      }
     };
   }, [audioLevelRef]);
 
@@ -940,14 +1137,12 @@ export function CosmicKnightCanvas({
     <div
       ref={containerRef}
       data-testid="cosmic-knight-canvas"
-      className="absolute inset-0 h-full w-full overflow-hidden"
-    >
-      <canvas
-        ref={canvasRef}
-        data-testid="cosmic-ball-2d-canvas"
-        aria-label={mode === 'badmash' ? 'Badmash Mode Red Cosmic Ball' : 'Normal Mode Blue Cosmic Ball'}
-        className="block h-full w-full touch-none"
-      />
-    </div>
+      className="relative h-full w-full select-none overflow-hidden"
+      aria-label={
+        mode === 'badmash'
+          ? 'Cosmic AI Badmash Mode Red Neural Plasma Orb'
+          : 'Cosmic AI Normal Mode Blue Neural Plasma Orb'
+      }
+    />
   );
 }

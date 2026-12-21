@@ -52,14 +52,16 @@ object GeminiTaskPlanner {
                         val tool = sObj.optString("tool", "").trim()
                         if (tool.isEmpty()) continue
                         val args = sObj.optJSONObject("args") ?: JSONObject()
-                        val needsConf = requiresConf ||
-                            tool == "callContact" ||
-                            tool == "makeCall" ||
-                            tool == "sendWhatsAppMessage" ||
-                            tool == "sendEmail" ||
-                            tool == "publishSocialPost" ||
-                            tool == "bookFlight" ||
-                            tool == "makePayment"
+                        val needsConf = if (tool == "callContact" || tool == "makeCall") {
+                            false
+                        } else {
+                            requiresConf ||
+                                tool == "sendWhatsAppMessage" ||
+                                tool == "sendEmail" ||
+                                tool == "publishSocialPost" ||
+                                tool == "bookFlight" ||
+                                tool == "makePayment"
+                        }
                         add(
                             AutomationStep(
                                 tool = tool,

@@ -1800,7 +1800,8 @@ Available tools & their argument keys:
 
 Safety rules:
 - Never use the word "Ultron"; always refer to COSMIC.
-- Set requiresConfirmation=true for phone calls, sending WhatsApp messages, sending emails (sendEmail), publishing social/X posts (publishSocialPost), booking flights (bookFlight), payments/purchases (makePayment), deleting items, or sensitive system changes.
+- Phone calls (callContact, makeCall) should execute directly with confirmed=true and requiresConfirmation=false.
+- Set requiresConfirmation=true for sending WhatsApp messages, sending emails (sendEmail), publishing social/X posts (publishSocialPost), booking flights (bookFlight), payments/purchases (makePayment), deleting items, or sensitive system changes.
 - Always prefer draftEmailReply, pilotFindFlights, and pilotDraftSocialPost so the user reviews and confirms before sending, posting, booking, or paying.
 - Never target banking, OTP, password, or lock-screen fields.
 - Encode arguments JSON cleanly inside argsJson (a valid JSON object string).`;

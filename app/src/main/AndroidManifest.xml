@@ -137,13 +137,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name="com.cosmicai.ui.AutomationControlActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:exported="false"
-            android:theme="@style/Theme.CosmicAI"
-            android:windowSoftInputMode="adjustResize" />
-
         <service
             android:name="com.cosmicai.automation.AccessibilityAutomationService"
             android:exported="false"
@@ -156,11 +149,6 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/cosmic_accessibility_service" />
         </service>
-
-        <service
-            android:name="com.cosmicai.automation.BackgroundAssistantService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync|microphone|mediaProjection" />
 
         <receiver
             android:name="com.cosmicai.automation.CosmicReminderReceiver"

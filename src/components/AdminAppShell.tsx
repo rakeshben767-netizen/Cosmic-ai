@@ -1175,6 +1175,7 @@ export function AdminAppShell({ live }: AdminAppShellProps) {
                 latencyStatus={latencyStatus}
                 audioLevelRef={audioLevelRef}
                 resetViewSignal={resetViewSignal}
+                isToolActive={Boolean(liveSearchStatus)}
                 latestCosmicTranscript={latestCosmicTranscript}
                 adSnackbarMessage={null}
                 powerOnAdNotice={null}

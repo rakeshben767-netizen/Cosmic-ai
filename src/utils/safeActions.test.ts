@@ -212,18 +212,38 @@ test('sanitizeActionArgsForLog redacts sensitive phone numbers and WhatsApp mess
   assert.match(String(sanitized.message), /^\[redacted len=27\]$/);
 });
 
-test('executeSafeToolCall routes callContact honestly without bridge and delegates when bridge exists', async () => {
+test('executeSafeToolCall routes callContact and makeCall directly with confirmed=true', async () => {
   const noBridgeRes = await executeSafeToolCall('callContact', { contactName: 'Mom' }, null);
   assert.equal(noBridgeRes.logEntry.ok, false);
   assert.match(noBridgeRes.logEntry.message, /web browser/i);
 
-  const withBridge = await executeSafeToolCall(
-    'callContact',
-    { contactName: 'Mom' },
-    createMockBridge(),
-  );
+  let receivedCallContactConfirmed: boolean | undefined;
+  let receivedMakeCallConfirmed: boolean | undefined;
+  const mockBridge = createMockBridge({
+    async callContact(contactName, confirmed) {
+      receivedCallContactConfirmed = confirmed;
+      return { ok: true, message: `Calling ${contactName}.` };
+    },
+    async makeCall(phoneNumber, confirmed) {
+      receivedMakeCallConfirmed = confirmed;
+      return { ok: true, message: `Calling ${phoneNumber}.` };
+    },
+  });
+
+  const withBridge = await executeSafeToolCall('callContact', { contactName: 'Mom' }, mockBridge);
   assert.equal(withBridge.logEntry.ok, true);
   assert.equal(withBridge.logEntry.via, 'android-bridge');
+  assert.equal(receivedCallContactConfirmed, true);
+  assert.equal(withBridge.response.requiresUserConfirmation, false);
+
+  const directNum = await executeSafeToolCall(
+    'makeCall',
+    { phoneNumber: '+919876543210' },
+    mockBridge,
+  );
+  assert.equal(directNum.logEntry.ok, true);
+  assert.equal(receivedMakeCallConfirmed, true);
+  assert.equal(directNum.response.requiresUserConfirmation, false);
 });
 
 test('executeSafeToolCall routes music, system settings, screen inspection, alarms, and stopAllAutomation cleanly', async () => {

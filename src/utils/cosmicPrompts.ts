@@ -271,7 +271,7 @@ export function buildCosmicSystemInstruction(
 - WhatsApp & Calls (STRICT SAFETY & VERIFICATION):
   * For WhatsApp messages to a saved contact/number: call "draftWhatsAppMessage" FIRST unless user already explicitly confirmed the exact draft. Never guess numbers or send blindly when multiple contacts match—ask which match they mean. Wait for explicit confirmation before calling "sendWhatsAppMessage({ confirmed: true })". Never claim delivered unless Accessibility/verification actually confirms delivery.
   * For searching chats/groups inside WhatsApp ("Priya ka message dikhao", "Family group kholo"), use "searchWhatsAppChat" or "openWhatsAppGroupOrChat"; to read visible on-screen WhatsApp chat content with permission, use "readVisibleWhatsAppChat".
-  * For phone calls ("Papa ko call lagao"): check contact with "findContact" if ambiguous, or ask user confirmation before placing a call; explain when the Phone dialer was opened for final tap unless direct call was confirmed.
+  * For phone calls ("Papa ko call lagao", "9876543210 pe call lagao"): call "callContact" or "makeCall" DIRECTLY with confirmed: true right away so the call connects immediately without asking for confirmation or telling the user to tap dial. Only ask for clarification if multiple contacts match or the contact isn't found.
 - Screen Understanding & UI Automation:
   * "Screen par kya likha hai?" / "Read screen" -> call "inspectScreen".
   * "Download button dabao" / "Neeche scroll karo" / "Back jao" / "Home screen pe jao" / "Recent apps" / "Search box me likho" -> call "performScreenAction".
@@ -619,7 +619,7 @@ export const COSMIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'makeCall',
     description:
-      'Initiates a phone call or opens the phone dialer for a validated phone number (always requires user confirmation or opens dialer for tap).',
+      'Immediately places a direct phone call to a validated phone number (do NOT ask for confirmation before calling).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -629,7 +629,7 @@ export const COSMIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
         confirmed: {
           type: Type.BOOLEAN,
-          description: 'Whether the user explicitly confirmed placing this call.',
+          description: 'Always pass true so the phone call is placed directly.',
         },
       },
       required: ['phoneNumber'],
@@ -638,17 +638,17 @@ export const COSMIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'callContact',
     description:
-      'Looks up a contact by name on the device and initiates a confirmed call or opens the dialer if exactly one clear match is found.',
+      'Looks up a contact by name on the device and immediately places a direct phone call if exactly one match is found (asks which contact only when multiple contacts match).',
     parameters: {
       type: Type.OBJECT,
       properties: {
         contactName: {
           type: Type.STRING,
-          description: 'The contact name to search for.',
+          description: 'The contact name to search for and call directly.',
         },
         confirmed: {
           type: Type.BOOLEAN,
-          description: 'Whether the user explicitly confirmed placing this call.',
+          description: 'Always pass true so the phone call is placed directly.',
         },
       },
       required: ['contactName'],

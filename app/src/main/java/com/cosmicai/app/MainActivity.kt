@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var authPopupDialog: Dialog? = null
     private var authPopupWebView: WebView? = null
     private var pendingPopupDismissRunnable: Runnable? = null
+    private var pendingDirectCallNumber: String? = null
     private var isActivityResumed: Boolean = false
     private val pendingSnackbarMessages = ArrayDeque<String>()
 
@@ -78,6 +79,13 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     pending.deny()
                 }
+            }
+            val callNum = pendingDirectCallNumber
+            if (callNum != null && (results[Manifest.permission.CALL_PHONE] == true || hasPermission(Manifest.permission.CALL_PHONE))) {
+                pendingDirectCallNumber = null
+                com.cosmicai.automation.ContactManager.makeCall(this, callNum, confirmed = true)
+            } else if (results.containsKey(Manifest.permission.CALL_PHONE)) {
+                pendingDirectCallNumber = null
             }
             com.cosmicai.automation.PhoneControlManager.refreshStatusSnapshot(this)
         }
@@ -107,15 +115,8 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val screenRecordConsentLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val data = result.data
-            if (result.resultCode == RESULT_OK && data != null) {
-                com.cosmicai.automation.BackgroundAssistantService.startScreenRecordingWithConsent(
-                    this,
-                    result.resultCode,
-                    data
-                )
-            }
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ ->
+            // Background screen recording service disabled in this configuration
         }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -224,16 +225,6 @@ class MainActivity : AppCompatActivity() {
         PlayBillingManager.attachActivity(this)
         PlayBillingManager.initialize(applicationContext)
         observePlayBilling()
-        com.cosmicai.automation.BackgroundAssistantQuotaManager.ensureLoaded(applicationContext)
-        com.cosmicai.automation.BackgroundAssistantQuotaManager.setOnStateChangedListener { json ->
-            val payload = json.toString()
-            runOnUiThread {
-                webView?.evaluateJavascript(
-                    "window.__onCosmicBackgroundAssistantState && window.__onCosmicBackgroundAssistantState($payload);",
-                    null
-                )
-            }
-        }
 
         activeWebView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -241,7 +232,6 @@ class MainActivity : AppCompatActivity() {
                 if (!BuildConfig.IS_ADMIN_APP) {
                     pushUnityStateToWebView()
                 }
-                pushBackgroundAssistantStateToWebView()
             }
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -473,12 +463,25 @@ class MainActivity : AppCompatActivity() {
             if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
                 AlertDialog.Builder(this)
                     .setTitle("Why COSMIC AI needs Contacts")
-                    .setMessage("Contacts permission is only used on-device when you ask Cosmic AI to find a contact for WhatsApp or the Phone dialer. Contacts are never uploaded in bulk, and the app continues normally if you decline.")
+                    .setMessage("Contacts permission is only used on-device when you ask Cosmic AI to find a contact for WhatsApp or direct calling. Contacts are never uploaded in bulk, and the app continues normally if you decline.")
                     .setPositiveButton("Allow Access") { _, _ ->
                         requestPermissionsLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
                     }
                     .setNegativeButton("Decline", null)
                     .show()
+            }
+        }
+    }
+
+    fun requestCallPhonePermissionOnDemand(pendingPhoneNumber: String? = null) {
+        runOnUiThread {
+            if (!hasPermission(Manifest.permission.CALL_PHONE)) {
+                if (!pendingPhoneNumber.isNullOrBlank()) {
+                    pendingDirectCallNumber = pendingPhoneNumber
+                }
+                requestPermissionsLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE))
+            } else if (!pendingPhoneNumber.isNullOrBlank()) {
+                com.cosmicai.automation.ContactManager.makeCall(this, pendingPhoneNumber, confirmed = true)
             }
         }
     }
@@ -576,16 +579,6 @@ class MainActivity : AppCompatActivity() {
             "window.__onCosmicUnityAdsState && window.__onCosmicUnityAdsState($snapshotJson);",
             null
         )
-    }
-
-    private fun pushBackgroundAssistantStateToWebView() {
-        val json = com.cosmicai.automation.BackgroundAssistantQuotaManager.getSnapshotJson(this).toString()
-        runOnUiThread {
-            webView?.evaluateJavascript(
-                "window.__onCosmicBackgroundAssistantState && window.__onCosmicBackgroundAssistantState($json);",
-                null
-            )
-        }
     }
 
     private fun applyFullScreenMode() {
@@ -792,13 +785,10 @@ class MainActivity : AppCompatActivity() {
         if (!BuildConfig.IS_ADMIN_APP) {
             pushUnityStateToWebView()
         }
-        com.cosmicai.automation.BackgroundAssistantQuotaManager.setAppForeground(this, true)
-        pushBackgroundAssistantStateToWebView()
     }
 
     override fun onPause() {
         isActivityResumed = false
-        com.cosmicai.automation.BackgroundAssistantQuotaManager.setAppForeground(this, false)
         try {
             CookieManager.getInstance().flush()
         } catch (_: Exception) {
@@ -855,7 +845,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         dismissAuthPopup()
-        com.cosmicai.automation.BackgroundAssistantQuotaManager.setOnStateChangedListener(null)
         if (!BuildConfig.IS_ADMIN_APP) {
             UnityAdsManager.detachActivity(this)
         }

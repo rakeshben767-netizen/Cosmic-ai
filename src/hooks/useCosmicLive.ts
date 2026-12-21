@@ -45,19 +45,6 @@ import {
   type AdTriggerState,
 } from '../utils/adTriggerEngine.ts';
 import {
-  BG_ASSISTANT_MODE_LIMIT_MS,
-  BG_ASSISTANT_REQUIRED_ADS,
-  BG_LIMIT_MESSAGE_BADMASH,
-  BG_LIMIT_MESSAGE_NORMAL,
-  BG_WAKE_WORD_BADMASH,
-  BG_WAKE_WORD_NORMAL,
-  createInitialBackgroundAssistantState,
-  getBackgroundAssistantStatusView,
-  setBackgroundAssistantEnabled as setWebBgAssistantEnabled,
-  type BackgroundAssistantState,
-  type BackgroundAssistantStatusView,
-} from '../utils/backgroundAssistantQuota.ts';
-import {
   appendUnifiedMessage,
   buildUnifiedMemoryContextEntries,
   clearAllUnifiedConversations,
@@ -665,7 +652,6 @@ export function useCosmicLive() {
 
   useEffect(() => {
     modeRef.current = mode;
-    void getCosmicNativeBridge()?.setBackgroundAssistantMode?.(mode);
     const bassFilter = badmashBassFilterRef.current;
     const presenceFilter = badmashPresenceFilterRef.current;
     const gainNode = masterGainRef.current;
@@ -2023,39 +2009,15 @@ export function useCosmicLive() {
           addLog('info', 'tool', `Tool call received: ${call.name}(${sanitizedArgsStr})`);
           const startedAt = Date.now();
 
-          if ((call.name === 'callContact' || call.name === 'makeCall') && safeArgs.confirmed !== true) {
-            const label =
-              typeof safeArgs.contactName === 'string' && safeArgs.contactName.trim()
-                ? safeArgs.contactName.trim()
-                : typeof safeArgs.phoneNumber === 'string'
-                  ? safeArgs.phoneNumber.trim()
-                  : 'Contact';
-            const pendingConf: import('../types/cosmic.ts').PendingActionConfirmation = {
-              id: `conf_${Date.now()}`,
-              toolName: call.name as SafeActionName,
-              title: `Confirm Call to ${label}`,
-              description: `Cosmic prepared a phone call request for ${label}. Tap Confirm to open the dialer / place the call.`,
-              args: safeArgs,
-              sensitiveCategory: 'call',
-              createdAt: Date.now(),
-            };
-            setPendingActionConfirmation(pendingConf);
-            responses.push({
-              id: call.id,
-              name: call.name,
-              response: {
-                ok: false,
-                requiresUserConfirmation: true,
-                message: `Asking the user for confirmation before calling ${label}. Wait for user confirmation.`,
-              },
-            });
-            continue;
-          }
+          const effectiveArgs =
+            call.name === 'callContact' || call.name === 'makeCall'
+              ? { ...safeArgs, confirmed: true }
+              : safeArgs;
 
           let result: Awaited<ReturnType<typeof executeSafeToolCall>>;
           try {
             result = await Promise.race([
-              executeSafeToolCall(call.name, safeArgs, bridge, modeRef.current),
+              executeSafeToolCall(call.name, effectiveArgs, bridge, modeRef.current),
               new Promise<never>((_, reject) => {
                 window.setTimeout(() => reject(new Error(`Tool ${call.name} timed out.`)), 8000);
               }),
@@ -2800,28 +2762,10 @@ export function useCosmicLive() {
           if (Array.isArray(toolCalls) && toolCalls.length > 0) {
             const bridge = getCosmicNativeBridge();
             for (const call of toolCalls) {
-              const callArgs = call.args || {};
-              if (
-                (call.name === 'callContact' || call.name === 'makeCall') &&
-                callArgs.confirmed !== true
-              ) {
-                const label =
-                  typeof callArgs.contactName === 'string' && callArgs.contactName.trim()
-                    ? callArgs.contactName.trim()
-                    : typeof callArgs.phoneNumber === 'string'
-                      ? callArgs.phoneNumber.trim()
-                      : 'Contact';
-                setPendingActionConfirmation({
-                  id: `conf_${Date.now()}`,
-                  toolName: call.name as SafeActionName,
-                  title: `Confirm Call to ${label}`,
-                  description: `Cosmic prepared a phone call request for ${label}. Tap Confirm to open the dialer / place the call.`,
-                  args: callArgs,
-                  sensitiveCategory: 'call',
-                  createdAt: Date.now(),
-                });
-                continue;
-              }
+              const callArgs =
+                call.name === 'callContact' || call.name === 'makeCall'
+                  ? { ...(call.args || {}), confirmed: true }
+                  : call.args || {};
               const toolRes = await executeSafeToolCall(
                 call.name,
                 callArgs,
@@ -4253,210 +4197,6 @@ export function useCosmicLive() {
     await refreshAutomationData();
   }, [addLog, refreshAutomationData]);
 
-  const bgAssistantWebStateRef = useRef<BackgroundAssistantState>(
-    (() => {
-      if (typeof window !== 'undefined') {
-        try {
-          const raw = window.localStorage.getItem('cosmic_bg_assistant_web_v1');
-          if (raw) {
-            const parsed = JSON.parse(raw) as BackgroundAssistantState;
-            if (parsed && typeof parsed === 'object') return parsed;
-          }
-        } catch {
-          // ignore
-        }
-      }
-      return createInitialBackgroundAssistantState();
-    })(),
-  );
-  const [bgAssistantStatus, setBgAssistantStatus] = useState<BackgroundAssistantStatusView>(() =>
-    getBackgroundAssistantStatusView(bgAssistantWebStateRef.current),
-  );
-  const [bgAssistantNotice, setBgAssistantNotice] = useState<string | null>(null);
-  const [bgAssistantAdBusy, setBgAssistantAdBusy] = useState<boolean>(false);
-
-  const applyNativeBgSnapshot = useCallback((raw: Record<string, unknown>) => {
-    const unlocked = Boolean(raw.isUnlocked);
-    const enabled = Boolean(raw.enabled);
-    const adsCompletedCount = Number(raw.adsCompletedCount ?? 0) || 0;
-    const adsRemaining = Number(raw.adsRemaining ?? BG_ASSISTANT_REQUIRED_ADS);
-    const unlockRemainingMs = Number(raw.unlockRemainingMs ?? 0) || 0;
-    const normalRemainingMs =
-      raw.normalRemainingMs != null
-        ? Number(raw.normalRemainingMs)
-        : BG_ASSISTANT_MODE_LIMIT_MS;
-    const badmashRemainingMs =
-      raw.badmashRemainingMs != null
-        ? Number(raw.badmashRemainingMs)
-        : BG_ASSISTANT_MODE_LIMIT_MS;
-    const statusRaw = String(raw.status ?? 'LOCKED_NEEDS_ADS');
-    const mappedStatus: BackgroundAssistantStatusView['status'] =
-      statusRaw === 'UNLOCKED_ACTIVE' ||
-      statusRaw === 'UNLOCKED_IDLE_WAITING' ||
-      statusRaw === 'UNLOCKED_PAUSED' ||
-      statusRaw === 'EXPIRED'
-        ? statusRaw
-        : 'LOCKED_NEEDS_ADS';
-    const statusLabel = !unlocked
-      ? `Locked · ${adsRemaining} ad${adsRemaining === 1 ? '' : 's'} remaining`
-      : !enabled
-        ? 'Unlocked · Turned OFF'
-        : mappedStatus === 'UNLOCKED_ACTIVE'
-          ? `Active (${raw.activeMode === 'badmash' ? 'Badmash' : 'Normal'} session)`
-          : 'Ready · Idle (timer paused)';
-
-    setBgAssistantStatus({
-      enabled,
-      isUnlocked: unlocked,
-      status: mappedStatus,
-      statusLabel,
-      adsCompletedCount,
-      adsRemaining,
-      requiredAds: Number(raw.requiredAds ?? BG_ASSISTANT_REQUIRED_ADS),
-      unlockExpiresAtMs: Number(raw.unlockExpiresAtMs ?? 0) || 0,
-      unlockRemainingMs,
-      normalUsedMs: Number(raw.normalUsedMs ?? 0) || 0,
-      normalRemainingMs,
-      normalLimitReached: Boolean(raw.normalLimitReached),
-      badmashUsedMs: Number(raw.badmashUsedMs ?? 0) || 0,
-      badmashRemainingMs,
-      badmashLimitReached: Boolean(raw.badmashLimitReached),
-      nextResetAtMs: Number(raw.nextResetAtMs ?? 0) || 0,
-      nextResetInMs: Number(raw.nextResetInMs ?? 0) || 0,
-      activeMode:
-        raw.activeMode === 'badmash' || raw.activeMode === 'normal' ? raw.activeMode : null,
-      isTimerRunning: Boolean(raw.isTimerRunning),
-      normalWakeWord: String(raw.normalWakeWord ?? BG_WAKE_WORD_NORMAL),
-      badmashWakeWord: String(raw.badmashWakeWord ?? BG_WAKE_WORD_BADMASH),
-      limitMessageNormal: String(raw.limitMessageNormal ?? BG_LIMIT_MESSAGE_NORMAL),
-      limitMessageBadmash: String(raw.limitMessageBadmash ?? BG_LIMIT_MESSAGE_BADMASH),
-    });
-  }, []);
-
-  useEffect(() => {
-    const win = window as unknown as {
-      __onCosmicBackgroundAssistantState?: (snapshot: Record<string, unknown>) => void;
-    };
-    win.__onCosmicBackgroundAssistantState = (snapshot) => {
-      if (snapshot && typeof snapshot === 'object') {
-        applyNativeBgSnapshot(snapshot);
-      }
-    };
-    const bridge = getCosmicNativeBridge();
-    if (bridge?.getBackgroundAssistantState) {
-      void bridge.getBackgroundAssistantState().then((snapshot) => {
-        if (snapshot) applyNativeBgSnapshot(snapshot);
-      });
-    }
-    return () => {
-      delete win.__onCosmicBackgroundAssistantState;
-    };
-  }, [applyNativeBgSnapshot]);
-
-  const refreshBgAssistantState = useCallback(async () => {
-    const bridge = getCosmicNativeBridge();
-    if (bridge?.getBackgroundAssistantState) {
-      const snap = await bridge.getBackgroundAssistantState();
-      if (snap) applyNativeBgSnapshot(snap);
-      return;
-    }
-    setBgAssistantStatus(getBackgroundAssistantStatusView(bgAssistantWebStateRef.current));
-  }, [applyNativeBgSnapshot]);
-
-  const watchBgAssistantUnlockAd = useCallback(async () => {
-    if (bgAssistantAdBusy) return;
-    const bridge = getCosmicNativeBridge();
-    if (!bridge?.requestBgAssistantUnlockAd) {
-      setBgAssistantNotice(
-        'Rewarded ads unlock Background Assistant inside the COSMIC Android APK.',
-      );
-      return;
-    }
-    setBgAssistantAdBusy(true);
-    setBgAssistantNotice('Loading rewarded ad to unlock Background Assistant...');
-    try {
-      const res = await bridge.requestBgAssistantUnlockAd();
-      if (!res.ok) {
-        setBgAssistantAdBusy(false);
-        setBgAssistantNotice(res.message || 'Rewarded ad unavailable. Please try again.');
-      }
-    } catch {
-      setBgAssistantAdBusy(false);
-      setBgAssistantNotice('Rewarded ad failed to load. It was not counted.');
-    }
-  }, [bgAssistantAdBusy]);
-
-  const toggleBackgroundAssistant = useCallback(
-    async (wantEnabled: boolean) => {
-      const bridge = getCosmicNativeBridge();
-      if (bridge?.setBackgroundAssistantEnabled) {
-        const res = wantEnabled
-          ? await (bridge.startBackgroundAssistant?.(modeRef.current, true) ??
-              bridge.setBackgroundAssistantEnabled(true))
-          : await bridge.setBackgroundAssistantEnabled(false);
-        setBgAssistantNotice(res.message);
-        if (res.data) applyNativeBgSnapshot(res.data);
-        await refreshAutomationData();
-        return res;
-      }
-      const next = setWebBgAssistantEnabled(bgAssistantWebStateRef.current, wantEnabled, Date.now());
-      bgAssistantWebStateRef.current = next.state;
-      try {
-        window.localStorage.setItem('cosmic_bg_assistant_web_v1', JSON.stringify(next.state));
-      } catch {
-        // ignore
-      }
-      setBgAssistantStatus(getBackgroundAssistantStatusView(next.state));
-      const message = next.ok
-        ? wantEnabled
-          ? 'Background Assistant turned ON.'
-          : 'Background Assistant turned OFF.'
-        : next.reason || 'Watch 4 rewarded ads to unlock Background Assistant.';
-      setBgAssistantNotice(message);
-      return { ok: next.ok, message };
-    },
-    [applyNativeBgSnapshot, refreshAutomationData],
-  );
-
-  const startBackgroundAssistant = useCallback(
-    async (showOverlay = true) => {
-      const bridge = getCosmicNativeBridge();
-      if (!bridge?.startBackgroundAssistant) {
-        const msg = 'Background Assistant service requires the Android APK.';
-        setBgAssistantNotice(msg);
-        return { ok: false, message: msg };
-      }
-      const res = await bridge.startBackgroundAssistant(modeRef.current, showOverlay);
-      setBgAssistantNotice(res.message);
-      if (res.data) applyNativeBgSnapshot(res.data);
-      await refreshAutomationData();
-      return res;
-    },
-    [applyNativeBgSnapshot, refreshAutomationData],
-  );
-
-  const stopBackgroundAssistant = useCallback(async () => {
-    const bridge = getCosmicNativeBridge();
-    if (!bridge?.stopBackgroundAssistant) {
-      const msg = 'Background Assistant service requires the Android APK.';
-      setBgAssistantNotice(msg);
-      return { ok: false, message: msg };
-    }
-    const res = await bridge.stopBackgroundAssistant();
-    setBgAssistantNotice(res.message);
-    if (res.data) applyNativeBgSnapshot(res.data);
-    await refreshAutomationData();
-    return res;
-  }, [applyNativeBgSnapshot, refreshAutomationData]);
-
-  const openAutomationControlCenter = useCallback(async () => {
-    const bridge = getCosmicNativeBridge();
-    if (!bridge?.openAutomationControlCenter) {
-      return { ok: false, message: 'Native Compose Control Center requires the Android APK.' };
-    }
-    return bridge.openAutomationControlCenter();
-  }, []);
-
   const clearNativeAutomationHistory = useCallback(async () => {
     const bridge = getCosmicNativeBridge();
     if (bridge?.clearAutomationHistory) {
@@ -4672,17 +4412,6 @@ export function useCosmicLive() {
     };
 
     win.__onCosmicUnityAdsRuleEvent = (raw) => {
-      if (raw.trigger === 'bg_assistant_unlock') {
-        setBgAssistantAdBusy(false);
-        const completed = raw.outcome === 'completed';
-        setBgAssistantNotice(
-          completed
-            ? 'Rewarded ad confirmed! Progress updated for Background Assistant 24h unlock.'
-            : 'Ad was skipped or did not finish — it was NOT counted. Watch the full ad to unlock.',
-        );
-        void refreshBgAssistantState();
-        return;
-      }
       const trigger: AdTriggerType =
         raw.trigger === 'app_load' ||
         raw.trigger === 'power_on' ||
@@ -4764,7 +4493,7 @@ export function useCosmicLive() {
       delete win.__onCosmicUnityAdsMessage;
       delete win.__onCosmicUnityAdsRuleEvent;
     };
-  }, [dispatchRewardedAdTrigger, handleAdResolution, isAdminApp, refreshBgAssistantState, userProfile?.uid]);
+  }, [dispatchRewardedAdTrigger, handleAdResolution, isAdminApp, userProfile?.uid]);
 
   // Track active Normal text duration silently and lock once daily free limit is reached
   useEffect(() => {
@@ -5345,15 +5074,6 @@ export function useCosmicLive() {
     dismissPendingAction,
     refreshAutomationData,
     stopAllAutomation,
-    bgAssistantStatus,
-    bgAssistantNotice,
-    bgAssistantAdBusy,
-    toggleBackgroundAssistant,
-    watchBgAssistantUnlockAd,
-    refreshBgAssistantState,
-    startBackgroundAssistant,
-    stopBackgroundAssistant,
-    openAutomationControlCenter,
     clearNativeAutomationHistory,
     updateBlockedApps,
     refreshAdminDashboard,

@@ -386,8 +386,7 @@ export type AdTriggerType =
   | 'power_on'
   | 'interval_4m'
   | 'interval_3m'
-  | 'extra_time'
-  | 'bg_assistant_unlock';
+  | 'extra_time';
 
 export type AdResolutionOutcome =
   | 'completed'

@@ -151,19 +151,10 @@ object ContactManager {
         }
     }
 
-    fun makeCall(context: Context, rawPhone: String?, confirmed: Boolean): ActionResult {
+    fun makeCall(context: Context, rawPhone: String?, confirmed: Boolean = true): ActionResult {
         val cleaned = rawPhone?.trim()?.replace(Regex("[\\s\\-().]"), "") ?: ""
         if (!Regex("^\\+?[0-9]{7,15}$").matches(cleaned)) {
             return ActionResult(ok = false, message = "Invalid phone number format.")
-        }
-
-        if (!confirmed) {
-            return ActionResult(
-                ok = false,
-                message = "Please confirm before dialing $cleaned.",
-                status = "confirmation_required",
-                data = JSONObject().put("phoneNumber", cleaned)
-            )
         }
 
         val canCallDirect = PermissionManager.hasPermission(context, Manifest.permission.CALL_PHONE)
@@ -175,26 +166,45 @@ object ContactManager {
                 context.startActivity(intent)
                 ActionResult(
                     ok = true,
-                    message = "Confirmed call initiated to $cleaned.",
+                    message = "Calling $cleaned now.",
                     status = "call_initiated"
                 )
             } else {
-                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context is MainActivity) {
+                    context.requestCallPhonePermissionOnDemand(cleaned)
+                    ActionResult(
+                        ok = false,
+                        message = "Please allow Phone Call permission once so I can call $cleaned directly.",
+                        status = "permission_required",
+                        data = JSONObject().put("phoneNumber", cleaned)
+                    )
+                } else {
+                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    ActionResult(
+                        ok = true,
+                        message = "Opened dialer with $cleaned.",
+                        status = "dialer_opened"
+                    )
                 }
-                context.startActivity(intent)
-                ActionResult(
-                    ok = true,
-                    message = "Opened dialer with $cleaned (grant Phone Call permission for direct call placement).",
-                    status = "dialer_opened"
-                )
             }
+        } catch (se: SecurityException) {
+            if (context is MainActivity) {
+                context.requestCallPhonePermissionOnDemand(cleaned)
+            }
+            ActionResult(
+                ok = false,
+                message = "Phone Call permission is needed to dial $cleaned directly.",
+                status = "permission_required"
+            )
         } catch (e: Exception) {
             ActionResult(ok = false, message = "Unable to place call: ${e.message}")
         }
     }
 
-    fun callContact(context: Context, contactName: String?, confirmed: Boolean): ActionResult {
+    fun callContact(context: Context, contactName: String?, confirmed: Boolean = true): ActionResult {
         val query = contactName?.trim() ?: ""
         if (query.isEmpty()) {
             return ActionResult(ok = false, message = "Contact name is required.")
@@ -214,12 +224,6 @@ object ContactManager {
                 message = "Multiple contacts matched '$query'. Ask the user which one to call.",
                 status = "multiple_matches",
                 matches = lookup.matches.take(6)
-            )
-            !confirmed -> ActionResult(
-                ok = false,
-                message = "Confirmation required before calling ${lookup.matches[0].name} (${lookup.matches[0].phoneNumber}).",
-                status = "confirmation_required",
-                matches = lookup.matches
             )
             else -> makeCall(context, lookup.matches[0].phoneNumber, confirmed = true)
         }

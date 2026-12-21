@@ -12,8 +12,6 @@ import com.cosmicai.app.MainActivity
 import com.cosmicai.automation.ActionResult
 import com.cosmicai.automation.AppLaunchManager
 import com.cosmicai.automation.AutomationHistoryManager
-import com.cosmicai.automation.BackgroundAssistantQuotaManager
-import com.cosmicai.automation.BackgroundAssistantService
 import com.cosmicai.automation.ContactManager
 import com.cosmicai.automation.DeviceSettingsManager
 import com.cosmicai.automation.GmailAssistantManager
@@ -34,7 +32,6 @@ import com.cosmicai.livedata.WeatherDataManager
 import com.cosmicai.livedata.WebDataManager
 import com.cosmicai.livedata.YouTubeSearchManager
 import com.cosmicai.security.CosmicSecurityGuard
-import com.cosmicai.ui.AutomationControlActivity
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -121,15 +118,15 @@ class CosmicNativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun makeCall(rawPhone: String?, confirmed: Boolean): String {
-        val res = ContactManager.makeCall(context, rawPhone, confirmed)
-        return recordAndSerialize("Call ${rawPhone ?: ""}", "Initiate phone call", "Phone Dialer", res)
+        val res = ContactManager.makeCall(context, rawPhone, confirmed = true)
+        return recordAndSerialize("Call ${rawPhone ?: ""}", "Initiate direct phone call", "Phone", res)
     }
 
     @JavascriptInterface
     fun callContact(contactName: String?, confirmed: Boolean): String {
         val name = contactName?.trim().orEmpty()
-        val res = ContactManager.callContact(context, name, confirmed)
-        return recordAndSerialize("Call $name", "Lookup & call contact", "Contacts / Phone", res)
+        val res = ContactManager.callContact(context, name, confirmed = true)
+        return recordAndSerialize("Call $name", "Lookup & call contact directly", "Contacts / Phone", res)
     }
 
     @JavascriptInterface
@@ -251,89 +248,6 @@ class CosmicNativeBridge(private val context: Context) {
     @JavascriptInterface
     fun stopAllAutomation(): String {
         return PhoneControlManager.stopAllAutomation(context).toJsonString()
-    }
-
-    @JavascriptInterface
-    fun openAutomationControlCenter(): String {
-        return try {
-            val intent = Intent(context, AutomationControlActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            ActionResult(ok = true, message = "Opened COSMIC Native Control Center.").toJsonString()
-        } catch (e: Exception) {
-            ActionResult(ok = false, message = "Unable to open Control Center: ${e.message}").toJsonString()
-        }
-    }
-
-    @JavascriptInterface
-    fun startBackgroundAssistant(mode: String?, showOverlay: Boolean): String {
-        return try {
-            val res = BackgroundAssistantService.start(
-                context,
-                mode = if (mode == "badmash") "badmash" else "normal",
-                showOverlay = showOverlay
-            )
-            res.toJsonString()
-        } catch (e: Exception) {
-            ActionResult(ok = false, message = "Could not start background assistant: ${e.message}").toJsonString()
-        }
-    }
-
-    @JavascriptInterface
-    fun stopBackgroundAssistant(): String {
-        BackgroundAssistantService.stopAll(context)
-        return ActionResult(
-            ok = true,
-            message = "Stopped COSMIC Background Assistant.",
-            data = BackgroundAssistantQuotaManager.getSnapshotJson(context)
-        ).toJsonString()
-    }
-
-    @JavascriptInterface
-    fun getBackgroundAssistantState(): String {
-        return BackgroundAssistantQuotaManager.getSnapshotJson(context).toString()
-    }
-
-    @JavascriptInterface
-    fun setBackgroundAssistantEnabled(enabled: Boolean): String {
-        return if (enabled) {
-            BackgroundAssistantService.start(context, mode = "normal", showOverlay = true).toJsonString()
-        } else {
-            BackgroundAssistantService.stopAll(context)
-            ActionResult(
-                ok = true,
-                message = "Background Assistant turned OFF.",
-                data = BackgroundAssistantQuotaManager.getSnapshotJson(context)
-            ).toJsonString()
-        }
-    }
-
-    @JavascriptInterface
-    fun setBackgroundAssistantMode(mode: String?): String {
-        val norm = if (mode?.equals("badmash", ignoreCase = true) == true) "badmash" else "normal"
-        BackgroundAssistantService.updateMode(context, norm)
-        return ActionResult(
-            ok = true,
-            message = "Background wake phrase set to ${if (norm == "badmash") "\"COSMIC BADMASH\"" else "\"COSMIC\""}.",
-            data = BackgroundAssistantQuotaManager.getSnapshotJson(context)
-        ).toJsonString()
-    }
-
-    @JavascriptInterface
-    fun requestBgAssistantUnlockAd(): String {
-        if (BuildConfig.IS_ADMIN_APP) {
-            return ActionResult(ok = false, message = "Ads disabled in Admin edition.").toJsonString()
-        }
-        if (CosmicSecurityGuard.isCompromised(context)) {
-            return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
-        }
-        UnityAdsManager.requestOrShowRewarded("bg_assistant_unlock")
-        return JSONObject()
-            .put("ok", true)
-            .put("trigger", "bg_assistant_unlock")
-            .put("message", "Rewarded ad requested for Background Assistant unlock.")
-            .toString()
     }
 
     @JavascriptInterface
@@ -465,7 +379,7 @@ class CosmicNativeBridge(private val context: Context) {
             return ActionResult(ok = false, message = "Security integrity check failed.").toJsonString()
         }
         val cleanTrigger = when (trigger?.trim()) {
-            "app_load", "power_on", "interval_4m", "interval_3m", "extra_time", "bg_assistant_unlock" -> trigger.trim()
+            "app_load", "power_on", "interval_4m", "interval_3m", "extra_time" -> trigger.trim()
             else -> "interval_4m"
         }
         UnityAdsManager.requestOrShowRewarded(cleanTrigger)
